@@ -1,7 +1,9 @@
 # === SRS-Launcher.ps1 - TODO EN AppData (SIN ADMIN NUNCA) ===
 # Uso normal: lo lanza SRS-Launcher.cmd sin parametros.
 # -Reinstalar: fuerza descargar y reinstalar SRS aunque ya este en la ultima version (reparar / probar).
-param([switch]$Reinstalar)
+# -SinAutoConexion: abre SRS sin conectar al servidor, EAM ni panel AWACS (como antes).
+# -CambiarContrasenaEAM: olvida la contrasena EAM guardada y la vuelve a pedir.
+param([switch]$Reinstalar, [switch]$SinAutoConexion, [switch]$CambiarContrasenaEAM)
 
 # === CONFIGURACION GLOBAL (antes de cualquier descarga) ===
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -599,6 +601,202 @@ function Create-DesktopShortcut {
     }
 }
 
+# === FUNCION 9: Abrir SRS y conectar todo automaticamente ===
+# 1. Abre SR-ClientRadio con -host=<LastServer>  -> SRS conecta solo al servidor
+# 2. Elige en el desplegable el favorito de ese servidor -> SRS rellena la contrasena EAM
+#    (columna 4 de FavouriteServers.csv; el script nunca la lee ni la escribe)
+# 3. Despliega el panel EAM y pulsa su Connect
+# 4. Abre el panel AWACS / GCI
+# Pasos 2-4 con Windows UI Automation (botones por su nombre interno, no por coordenadas).
+# Si algo falla solo avisa: SRS queda abierto y se puede conectar a mano.
+#
+# Contrasena EAM: si el favorito no la trae (el CSV del repo no la lleva: se dice por voz),
+# se pide UNA vez en la consola y se guarda en eam-password.dat cifrada con DPAPI de Windows
+# (solo la puede leer ese usuario en ese PC). Si el EAM no conecta con ella, se borra y
+# la siguiente vez se vuelve a pedir.
+function Get-SavedEAMPassword([string]$File) {
+    if (-not (Test-Path $File)) { return $null }
+    try {
+        $sec  = (Get-Content $File -Raw).Trim() | ConvertTo-SecureString -ErrorAction Stop
+        $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)
+        try { return [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr) }
+        finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
+    } catch {
+        Write-Host "[DEBUG] No se pudo leer $File (otro usuario/PC?): se pedira de nuevo" -ForegroundColor Yellow
+        Remove-Item $File -Force -ErrorAction SilentlyContinue
+        return $null
+    }
+}
+
+function Request-EAMPassword([string]$File) {
+    Write-Host ""
+    Write-Host "=== Contrasena EAM (la primera vez) ===" -ForegroundColor Cyan
+    Write-Host "Escribe la contrasena de coalicion EAM que os dicen por voz." -ForegroundColor White
+    Write-Host "Se guarda cifrada en este PC y no se vuelve a pedir. Enter vacio = conectar el EAM a mano." -ForegroundColor Gray
+    $sec = Read-Host "Contrasena EAM" -AsSecureString
+    if ($sec.Length -eq 0) {
+        Write-Host "[INFO] Sin contrasena: el EAM se conecta a mano" -ForegroundColor Yellow
+        return $null
+    }
+    $sec | ConvertFrom-SecureString | Set-Content $File -Force
+    Write-Host "[OK] Contrasena EAM guardada en este PC" -ForegroundColor Green
+    return Get-SavedEAMPassword $File
+}
+
+function Start-SRSAutoConnect {
+    param(
+        [string]$ExePath,
+        [int]$TimeoutSec = 30,
+        [switch]$CambiarContrasenaEAM
+    )
+    $clientDir = Split-Path $ExePath -Parent
+    $passFile  = Join-Path $clientDir "eam-password.dat"
+    Write-Host "[DEBUG] Iniciando Start-SRSAutoConnect..." -ForegroundColor Gray
+
+    # --- Servidor: LastServer de global.cfg ---
+    $server = $null
+    $cfg = Join-Path $clientDir "global.cfg"
+    if (Test-Path $cfg) {
+        $m = Select-String -Path $cfg -Pattern '^LastServer=(.+)$' | Select-Object -First 1
+        if ($m) { $server = $m.Matches[0].Groups[1].Value.Trim() }
+    }
+    if (-not $server) {
+        Write-Host "[INFO] No hay ultimo servidor en global.cfg: se abre SRS sin conexion automatica" -ForegroundColor Yellow
+        Start-Process -FilePath $ExePath -WorkingDirectory $clientDir
+        return
+    }
+
+    # --- Favorito del servidor (su columna 4 es la contrasena EAM; solo se mira si esta vacia) ---
+    $favFile = Join-Path $clientDir "FavouriteServers.csv"
+    $favs = @()
+    if (Test-Path $favFile) {
+        $favs = @(Get-Content $favFile | Where-Object { $_.Trim() } | ForEach-Object {
+            $c = $_.Split(',')
+            [PSCustomObject]@{ Nombre = $c[0]; Direccion = $c[1]; Defecto = $c[2]; TienePass = ($c.Count -ge 4 -and $c[3].Trim() -ne '') }
+        })
+    }
+    $idx = -1
+    for ($i = 0; $i -lt $favs.Count; $i++) {
+        if ($favs[$i].Direccion -eq $server -or $favs[$i].Direccion -like "${server}:*") { $idx = $i; break }
+    }
+    if ($idx -lt 0) {
+        for ($i = 0; $i -lt $favs.Count; $i++) { if ($favs[$i].Defecto -eq 'True') { $idx = $i; break } }
+    }
+
+    # --- Contrasena EAM: favorito > guardada en este PC > pedirla (antes de abrir SRS) ---
+    $savedPass = $null
+    if ($CambiarContrasenaEAM) { Remove-Item $passFile -Force -ErrorAction SilentlyContinue }
+    if ($idx -lt 0 -or -not $favs[$idx].TienePass) {
+        $savedPass = Get-SavedEAMPassword $passFile
+        if (-not $savedPass) { $savedPass = Request-EAMPassword $passFile }
+    }
+
+    Write-Host "[AUTO] Abriendo SRS y conectando a $server..." -ForegroundColor Cyan
+    $proc = Start-Process -FilePath $ExePath -WorkingDirectory $clientDir -ArgumentList "-host=$server" -PassThru
+
+    try {
+        Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+        $AE    = [System.Windows.Automation.AutomationElement]
+        $Scope = [System.Windows.Automation.TreeScope]
+
+        $waitUntil = {
+            param([scriptblock]$Cond, [int]$Seg)
+            $limite = (Get-Date).AddSeconds($Seg)
+            while ((Get-Date) -lt $limite) {
+                try { $r = & $Cond; if ($r) { return $r } } catch { }
+                Start-Sleep -Milliseconds 300
+            }
+            return $null
+        }
+        $procCond = New-Object System.Windows.Automation.PropertyCondition($AE::ProcessIdProperty, $proc.Id)
+        $byId = {
+            param($Raiz, [string]$Id)
+            $Raiz.FindFirst($Scope::Descendants, (New-Object System.Windows.Automation.PropertyCondition($AE::AutomationIdProperty, $Id)))
+        }
+        $getAwacs = {
+            $label = New-Object System.Windows.Automation.PropertyCondition($AE::NameProperty, 'AWACS / GCI Panel')
+            foreach ($w in $AE::RootElement.FindAll($Scope::Children, $procCond)) {
+                if ($w.FindFirst($Scope::Descendants, $label)) { return $w }
+            }
+            return $null
+        }
+
+        # --- Ventana principal ---
+        $main = & $waitUntil {
+            foreach ($w in $AE::RootElement.FindAll($Scope::Children, $procCond)) {
+                if ($w.Current.Name -like "DCS-SRS Client*") { return $w }
+            }
+        } $TimeoutSec
+        if (-not $main) { throw "No aparece la ventana de SRS" }
+
+        # --- 1. Conexion al servidor (-host= espera 2 s y conecta) ---
+        $ok = & $waitUntil { $b = & $byId $main "StartStop"; if ($b -and $b.Current.Name -match 'disconnect') { $b } } $TimeoutSec
+        if (-not $ok) { throw "No se ha conectado al servidor $server en $TimeoutSec s" }
+        Write-Host "[OK] Conectado al servidor $server" -ForegroundColor Green
+
+        # --- 2. Elegir favorito -> SRS rellena la contrasena EAM si el CSV la trae ---
+        if ($idx -ge 0) {
+            $combo = & $byId $main "ServerAddressPicker"
+            $comboExp = $combo.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
+            $comboExp.Expand()
+            $itemCond = New-Object System.Windows.Automation.PropertyCondition($AE::ControlTypeProperty, [System.Windows.Automation.ControlType]::ListItem)
+            $items = & $waitUntil { $it = $combo.FindAll($Scope::Descendants, $itemCond); if ($it.Count -gt $idx) { ,$it } } 5
+            if ($items) {
+                $items[$idx].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+                Write-Host "[DEBUG] Favorito elegido: $($favs[$idx].Nombre)" -ForegroundColor Gray
+            }
+            $comboExp.Collapse()
+        }
+
+        # --- 3. EAM ---
+        $exp = & $byId $main "EAMExpander"
+        if (-not $exp) { throw "No se encuentra el panel EAM" }
+        $expPat = $exp.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
+        if ($expPat.Current.ExpandCollapseState -ne 'Expanded') { $expPat.Expand() }
+
+        $txtPass = & $waitUntil { & $byId $main "ExternalAWACSModePassword" } 5
+        $passVal = $txtPass.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+        $usedSaved = $false
+        if ($passVal.Current.Value.Length -eq 0) {
+            if (-not $savedPass) { throw "No hay contrasena EAM (ni en el favorito ni guardada en este PC)" }
+            # El TextBox de SRS pasa el texto a su modelo al perder el foco:
+            # foco -> escribir -> mover el foco al nombre
+            $txtPass.SetFocus()
+            $passVal.SetValue($savedPass)
+            (& $byId $main "ExternalAWACSModeName").SetFocus()
+            $usedSaved = $true
+            Write-Host "[DEBUG] Contrasena EAM rellenada desde la guardada en este PC" -ForegroundColor Gray
+        }
+
+        $btnEam = & $waitUntil { $b = & $byId $main "ConnectExternalAWACSMode"; if ($b -and $b.Current.IsEnabled) { $b } } $TimeoutSec
+        if (-not $btnEam) { throw "El boton Connect del EAM no se activa (el servidor tiene EAM activado?)" }
+        if ($btnEam.Current.Name -notmatch 'disconnect') {
+            $btnEam.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        }
+        $ok = & $waitUntil { $b = & $byId $main "ConnectExternalAWACSMode"; if ($b -and $b.Current.Name -match 'disconnect') { $b } } 10
+        if (-not $ok) {
+            if ($usedSaved) {
+                Remove-Item $passFile -Force -ErrorAction SilentlyContinue
+                throw "El EAM no se ha conectado: la contrasena guardada parece incorrecta. Se ha borrado y la proxima vez se pedira de nuevo"
+            }
+            throw "El EAM no se ha conectado"
+        }
+        $nombre = (& $byId $main "ExternalAWACSModeName").GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
+        Write-Host "[OK] EAM conectado como $nombre" -ForegroundColor Green
+
+        # --- 4. Panel AWACS / GCI ---
+        if (-not (& $getAwacs)) {
+            (& $byId $main "ShowAwacsOverlay").GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+            if (-not (& $waitUntil $getAwacs 10)) { throw "No se ha abierto el panel AWACS" }
+        }
+        Write-Host "[OK] Panel AWACS / GCI abierto" -ForegroundColor Green
+    }
+    catch {
+        Write-Host "[AVISO] Conexion automatica incompleta: $($_.Exception.Message)" -ForegroundColor Yellow
+        Write-Host "        SRS sigue abierto: termina de conectar a mano como siempre." -ForegroundColor Yellow
+    }
+}
+
 # ====================== INICIO DEL SCRIPT ======================
 
 # Actualizar el launcher antes de continuar
@@ -709,7 +907,12 @@ if ($checkFinal.Installed) {
     Write-Host "--------------------------------------------------" -ForegroundColor DarkGray
     Write-Host "[DEBUG] Ejecutando: $exePath" -ForegroundColor Gray
     Write-Host "[DEBUG] Directorio de trabajo: $workingDir" -ForegroundColor Gray
-    Start-Process -FilePath $exePath -WorkingDirectory $workingDir
+    if ($SinAutoConexion) {
+        Write-Host "[INFO] Opcion -SinAutoConexion: se abre SRS sin conectar" -ForegroundColor Yellow
+        Start-Process -FilePath $exePath -WorkingDirectory $workingDir
+    } else {
+        Start-SRSAutoConnect -ExePath $exePath -CambiarContrasenaEAM:$CambiarContrasenaEAM
+    }
 } else {
     Write-Host "La instalacion parece haber fallado" -ForegroundColor Yellow
 }
