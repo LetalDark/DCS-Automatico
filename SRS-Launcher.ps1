@@ -15,6 +15,11 @@ try {
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls13
 } catch { }
 
+# SRS que se instala: SC-Radio, el fork de DCS-SimpleRadioStandalone con el panel de radios
+# como ventana principal y la conexion EAM automatica (-host=<servidor> -eam).
+# Sus versiones son "<version oficial>-sc.<N>", por ejemplo 2.4.1.0-sc.1.
+$SrsRepo = "LetalDark/DCS-SimpleRadioStandalone"
+
 # === FUNCION COMPACTA: Auto-actualizar SRS-Launcher.cmd ===
 function Update-RadioBat {
     $BatUrl = "https://github.com/LetalDark/DCS-Automatico/raw/refs/heads/main/SRS-Launcher.cmd"
@@ -127,7 +132,7 @@ function Get-SRSLatestVersion {
     Write-Host "[DEBUG] Iniciando Get-SRSLatestVersion..." -ForegroundColor Gray
     Write-Host "[DEBUG] Consultando GitHub releases/latest..." -ForegroundColor Gray
     try {
-        $response = Invoke-WebRequest -Uri "https://github.com/ciribob/DCS-SimpleRadioStandalone/releases/latest" -UseBasicParsing -TimeoutSec 30 -ErrorAction Stop
+        $response = Invoke-WebRequest -Uri "https://github.com/$SrsRepo/releases/latest" -UseBasicParsing -TimeoutSec 30 -ErrorAction Stop
         $base = $response.BaseResponse
         $finalUri = if ($base.PSObject.Properties.Name -contains 'ResponseUri') { $base.ResponseUri } else { $base.RequestMessage.RequestUri }
         $version = $finalUri.AbsoluteUri.TrimEnd('/').Split('/')[-1].TrimStart('v')
@@ -154,7 +159,7 @@ function Get-SRSLatestDownloadUrl {
         }
         $Version = $latest.Version
     }
-    $downloadUrl = "https://github.com/ciribob/DCS-SimpleRadioStandalone/releases/download/$Version/DCS-SimpleRadioStandalone-$Version.zip"
+    $downloadUrl = "https://github.com/$SrsRepo/releases/download/$Version/DCS-SimpleRadioStandalone-$Version.zip"
     Write-Host "[DEBUG] URL de descarga construida: $downloadUrl" -ForegroundColor Gray
     Write-Host "[DEBUG] Get-SRSLatestDownloadUrl retorna: Success = true" -ForegroundColor Gray
     return @{ Success = $true; Version = $Version; DownloadUrl = $downloadUrl }
@@ -602,13 +607,11 @@ function Create-DesktopShortcut {
 }
 
 # === FUNCION 9: Abrir SRS y conectar todo automaticamente ===
-# 1. Abre SR-ClientRadio con -host=<LastServer>  -> SRS conecta solo al servidor
-# 2. Elige en el desplegable el favorito de ese servidor -> SRS rellena la contrasena EAM
-#    (columna 4 de FavouriteServers.csv; el script nunca la lee ni la escribe)
-# 3. Despliega el panel EAM y pulsa su Connect
-# 4. Abre el panel AWACS / GCI
-# Pasos 2-4 con Windows UI Automation (botones por su nombre interno, no por coordenadas).
-# Si algo falla solo avisa: SRS queda abierto y se puede conectar a mano.
+# Abre SC-Radio con -host=<LastServer> -eam: SRS conecta solo al servidor y despues al EAM,
+# y arranca mostrando el panel de radios. La contrasena EAM la toma SRS del favorito de ese
+# servidor (columna 4 de FavouriteServers.csv; el script nunca la lee ni la escribe).
+# El resultado se lee de clientlog.txt ("SC-Radio EAM: ...").
+# Si algo falla solo avisa: SRS queda abierto y se puede conectar a mano desde el engranaje.
 #
 # Contrasena EAM: si el favorito no la trae (el CSV del repo no la lleva: se dice por voz),
 # se pide UNA vez en la consola y se guarda en eam-password.dat cifrada con DPAPI de Windows
@@ -675,12 +678,10 @@ function Start-SRSAutoConnect {
             [PSCustomObject]@{ Nombre = $c[0]; Direccion = $c[1]; Defecto = $c[2]; TienePass = ($c.Count -ge 4 -and $c[3].Trim() -ne '') }
         })
     }
+    # Mismo criterio que SC-Radio: el favorito cuya direccion es la del servidor (con o sin puerto).
     $idx = -1
     for ($i = 0; $i -lt $favs.Count; $i++) {
-        if ($favs[$i].Direccion -eq $server -or $favs[$i].Direccion -like "${server}:*") { $idx = $i; break }
-    }
-    if ($idx -lt 0) {
-        for ($i = 0; $i -lt $favs.Count; $i++) { if ($favs[$i].Defecto -eq 'True') { $idx = $i; break } }
+        if ($favs[$i].Direccion -eq $server -or $favs[$i].Direccion -like "${server}:*" -or $server -like "$($favs[$i].Direccion):*") { $idx = $i; break }
     }
 
     # --- Contrasena EAM: favorito > guardada en este PC > pedirla (antes de abrir SRS) ---
@@ -691,109 +692,50 @@ function Start-SRSAutoConnect {
         if (-not $savedPass) { $savedPass = Request-EAMPassword $passFile }
     }
 
-    Write-Host "[AUTO] Abriendo SRS y conectando a $server..." -ForegroundColor Cyan
-    $proc = Start-Process -FilePath $ExePath -WorkingDirectory $clientDir -ArgumentList "-host=$server" -PassThru
+    Write-Host "[AUTO] Abriendo SRS y conectando a $server (servidor + EAM)..." -ForegroundColor Cyan
+    $logFile = Join-Path $clientDir "clientlog.txt"
+    $inicio  = Get-Date
 
+    # La contrasena guardada se pasa solo a SRS en la variable de entorno SRS_EAM_PASSWORD
+    # (no en la linea de comandos, que puede ver cualquier programa). SRS la borra al leerla.
+    # Si el favorito del servidor ya trae contrasena, SRS usa esa y aqui no se pasa nada.
+    if ($savedPass) { $env:SRS_EAM_PASSWORD = $savedPass }
     try {
-        Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-        $AE    = [System.Windows.Automation.AutomationElement]
-        $Scope = [System.Windows.Automation.TreeScope]
-
-        $waitUntil = {
-            param([scriptblock]$Cond, [int]$Seg)
-            $limite = (Get-Date).AddSeconds($Seg)
-            while ((Get-Date) -lt $limite) {
-                try { $r = & $Cond; if ($r) { return $r } } catch { }
-                Start-Sleep -Milliseconds 300
-            }
-            return $null
-        }
-        $procCond = New-Object System.Windows.Automation.PropertyCondition($AE::ProcessIdProperty, $proc.Id)
-        $byId = {
-            param($Raiz, [string]$Id)
-            $Raiz.FindFirst($Scope::Descendants, (New-Object System.Windows.Automation.PropertyCondition($AE::AutomationIdProperty, $Id)))
-        }
-        $getAwacs = {
-            $label = New-Object System.Windows.Automation.PropertyCondition($AE::NameProperty, 'AWACS / GCI Panel')
-            foreach ($w in $AE::RootElement.FindAll($Scope::Children, $procCond)) {
-                if ($w.FindFirst($Scope::Descendants, $label)) { return $w }
-            }
-            return $null
-        }
-
-        # --- Ventana principal ---
-        $main = & $waitUntil {
-            foreach ($w in $AE::RootElement.FindAll($Scope::Children, $procCond)) {
-                if ($w.Current.Name -like "DCS-SRS Client*") { return $w }
-            }
-        } $TimeoutSec
-        if (-not $main) { throw "No aparece la ventana de SRS" }
-
-        # --- 1. Conexion al servidor (-host= espera 2 s y conecta) ---
-        $ok = & $waitUntil { $b = & $byId $main "StartStop"; if ($b -and $b.Current.Name -match 'disconnect') { $b } } $TimeoutSec
-        if (-not $ok) { throw "No se ha conectado al servidor $server en $TimeoutSec s" }
-        Write-Host "[OK] Conectado al servidor $server" -ForegroundColor Green
-
-        # --- 2. Elegir favorito -> SRS rellena la contrasena EAM si el CSV la trae ---
-        if ($idx -ge 0) {
-            $combo = & $byId $main "ServerAddressPicker"
-            $comboExp = $combo.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
-            $comboExp.Expand()
-            $itemCond = New-Object System.Windows.Automation.PropertyCondition($AE::ControlTypeProperty, [System.Windows.Automation.ControlType]::ListItem)
-            $items = & $waitUntil { $it = $combo.FindAll($Scope::Descendants, $itemCond); if ($it.Count -gt $idx) { ,$it } } 5
-            if ($items) {
-                $items[$idx].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
-                Write-Host "[DEBUG] Favorito elegido: $($favs[$idx].Nombre)" -ForegroundColor Gray
-            }
-            $comboExp.Collapse()
-        }
-
-        # --- 3. EAM ---
-        $exp = & $byId $main "EAMExpander"
-        if (-not $exp) { throw "No se encuentra el panel EAM" }
-        $expPat = $exp.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
-        if ($expPat.Current.ExpandCollapseState -ne 'Expanded') { $expPat.Expand() }
-
-        $txtPass = & $waitUntil { & $byId $main "ExternalAWACSModePassword" } 5
-        $passVal = $txtPass.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
-        $usedSaved = $false
-        if ($passVal.Current.Value.Length -eq 0) {
-            if (-not $savedPass) { throw "No hay contrasena EAM (ni en el favorito ni guardada en este PC)" }
-            # El TextBox de SRS pasa el texto a su modelo al perder el foco:
-            # foco -> escribir -> mover el foco al nombre
-            $txtPass.SetFocus()
-            $passVal.SetValue($savedPass)
-            (& $byId $main "ExternalAWACSModeName").SetFocus()
-            $usedSaved = $true
-            Write-Host "[DEBUG] Contrasena EAM rellenada desde la guardada en este PC" -ForegroundColor Gray
-        }
-
-        $btnEam = & $waitUntil { $b = & $byId $main "ConnectExternalAWACSMode"; if ($b -and $b.Current.IsEnabled) { $b } } $TimeoutSec
-        if (-not $btnEam) { throw "El boton Connect del EAM no se activa (el servidor tiene EAM activado?)" }
-        if ($btnEam.Current.Name -notmatch 'disconnect') {
-            $btnEam.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-        }
-        $ok = & $waitUntil { $b = & $byId $main "ConnectExternalAWACSMode"; if ($b -and $b.Current.Name -match 'disconnect') { $b } } 10
-        if (-not $ok) {
-            if ($usedSaved) {
-                Remove-Item $passFile -Force -ErrorAction SilentlyContinue
-                throw "El EAM no se ha conectado: la contrasena guardada parece incorrecta. Se ha borrado y la proxima vez se pedira de nuevo"
-            }
-            throw "El EAM no se ha conectado"
-        }
-        $nombre = (& $byId $main "ExternalAWACSModeName").GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
-        Write-Host "[OK] EAM conectado como $nombre" -ForegroundColor Green
-
-        # --- 4. Panel AWACS / GCI ---
-        if (-not (& $getAwacs)) {
-            (& $byId $main "ShowAwacsOverlay").GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-            if (-not (& $waitUntil $getAwacs 10)) { throw "No se ha abierto el panel AWACS" }
-        }
-        Write-Host "[OK] Panel AWACS / GCI abierto" -ForegroundColor Green
+        Start-Process -FilePath $ExePath -WorkingDirectory $clientDir -ArgumentList "-host=$server", "-eam" | Out-Null
+    } finally {
+        Remove-Item Env:SRS_EAM_PASSWORD -ErrorAction SilentlyContinue
     }
-    catch {
-        Write-Host "[AVISO] Conexion automatica incompleta: $($_.Exception.Message)" -ForegroundColor Yellow
-        Write-Host "        SRS sigue abierto: termina de conectar a mano como siempre." -ForegroundColor Yellow
+
+    # SRS deja el resultado en clientlog.txt: "SC-Radio EAM: conectado como <nombre>",
+    # "no conectado (...)", "no disponible (...)" o "sin contrasena (...)".
+    $texto  = $null
+    $limite = $inicio.AddSeconds($TimeoutSec + 30)
+    while (-not $texto -and (Get-Date) -lt $limite) {
+        Start-Sleep -Milliseconds 500
+        foreach ($linea in @(Get-Content $logFile -Tail 300 -ErrorAction SilentlyContinue)) {
+            if ($linea -match '^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\S* .*SC-Radio EAM: (.+?)\s*$') {
+                $cuando = [datetime]::ParseExact($Matches[1], 'yyyy-MM-dd HH:mm:ss', $null)
+                if ($cuando -ge $inicio.AddSeconds(-1)) { $texto = $Matches[2] }
+            }
+        }
+    }
+
+    if (-not $texto) {
+        Write-Host "[AVISO] No se ha podido confirmar la conexion en $($TimeoutSec + 30) s." -ForegroundColor Yellow
+        Write-Host "        SRS sigue abierto: pulsa el engranaje del panel de radios y conecta a mano." -ForegroundColor Yellow
+    }
+    elseif ($texto -like 'conectado como*') {
+        Write-Host "[OK] Conectado al servidor $server y al EAM $($texto.Substring(10))" -ForegroundColor Green
+    }
+    else {
+        if ($texto -like 'no conectado*' -and $savedPass) {
+            Remove-Item $passFile -Force -ErrorAction SilentlyContinue
+            Write-Host "[AVISO] El EAM no se ha conectado: la contrasena guardada parece incorrecta." -ForegroundColor Yellow
+            Write-Host "        Se ha borrado y la proxima vez se pedira de nuevo." -ForegroundColor Yellow
+        } else {
+            Write-Host "[AVISO] Conexion automatica incompleta: $texto" -ForegroundColor Yellow
+        }
+        Write-Host "        SRS sigue abierto: pulsa el engranaje del panel de radios y conecta a mano." -ForegroundColor Yellow
     }
 }
 
@@ -840,6 +782,11 @@ if ($Reinstalar) {
 }
 elseif (-not $instalado.Installed) {
     Write-Host "SRS no esta instalado. Procediendo con la instalacion automatica..." -ForegroundColor Yellow
+    $accionRealizada = $true
+}
+elseif ($instalado.Installed -and $ultima.Success -and $instalado.Version -notlike '*-sc.*') {
+    # El SRS oficial no entiende -eam: se cambia a SC-Radio sin preguntar.
+    Write-Host "Cambiando del SRS oficial a SC-Radio $($ultima.Version) (panel de radios y conexion automatica)..." -ForegroundColor Yellow
     $accionRealizada = $true
 }
 elseif ($instalado.Installed -and $ultima.Success -and $instalado.Version -ne $ultima.Version) {
