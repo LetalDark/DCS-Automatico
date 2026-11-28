@@ -1,5 +1,17 @@
-# === Start_Radio.ps1 FINAL - TODO EN AppData (SIN ADMIN NUNCA) ===
-param()
+# === SRS-Launcher.ps1 - TODO EN AppData (SIN ADMIN NUNCA) ===
+# Uso normal: lo lanza SRS-Launcher.cmd sin parametros.
+# -Reinstalar: fuerza descargar y reinstalar SRS aunque ya este en la ultima version (reparar / probar).
+param([switch]$Reinstalar)
+
+# === CONFIGURACION GLOBAL (antes de cualquier descarga) ===
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+# Sin barra de progreso: en PowerShell 5.1 hace Invoke-WebRequest ~10 veces mas lento
+$ProgressPreference = 'SilentlyContinue'
+# TLS 1.2 siempre; TLS 1.3 solo si el .NET instalado lo conoce
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls13
+} catch { }
 
 # === FUNCION COMPACTA: Auto-actualizar SRS-Launcher.cmd ===
 function Update-RadioBat {
@@ -107,12 +119,17 @@ function Get-SRSInstalled {
 }
 
 # === FUNCION 2: Obtener ultima version ===
+# Sigue la redireccion de releases/latest -> releases/tag/<version>.
+# Funciona en Windows PowerShell 5.1 (ResponseUri) y en PowerShell 7 (RequestMessage.RequestUri).
 function Get-SRSLatestVersion {
     Write-Host "[DEBUG] Iniciando Get-SRSLatestVersion..." -ForegroundColor Gray
     Write-Host "[DEBUG] Consultando GitHub releases/latest..." -ForegroundColor Gray
     try {
-        $response = Invoke-WebRequest -Uri "https://github.com/ciribob/DCS-SimpleRadioStandalone/releases/latest" -UseBasicParsing
-        $version = $response.BaseResponse.ResponseUri.AbsoluteUri.Split('/')[-1].TrimStart('v')
+        $response = Invoke-WebRequest -Uri "https://github.com/ciribob/DCS-SimpleRadioStandalone/releases/latest" -UseBasicParsing -TimeoutSec 30 -ErrorAction Stop
+        $base = $response.BaseResponse
+        $finalUri = if ($base.PSObject.Properties.Name -contains 'ResponseUri') { $base.ResponseUri } else { $base.RequestMessage.RequestUri }
+        $version = $finalUri.AbsoluteUri.TrimEnd('/').Split('/')[-1].TrimStart('v')
+        if (-not $version -or $version -eq 'latest') { throw "No se pudo leer la version de la URL final: $finalUri" }
         Write-Host "[DEBUG] Version obtenida de GitHub: $version" -ForegroundColor Green
         Write-Host "[DEBUG] Get-SRSLatestVersion retorna: Success = true" -ForegroundColor Gray
         return @{ Success = $true; Version = $version }
@@ -123,23 +140,22 @@ function Get-SRSLatestVersion {
     }
 }
 
-# === FUNCION 3: Obtener ultimo enlace de descarga ===
+# === FUNCION 3: Construir enlace de descarga (reutiliza la version ya consultada) ===
 function Get-SRSLatestDownloadUrl {
+    param([string]$Version)
     Write-Host "[DEBUG] Iniciando Get-SRSLatestDownloadUrl..." -ForegroundColor Gray
-    Write-Host "[DEBUG] Consultando GitHub releases/latest para obtener enlace de descarga..." -ForegroundColor Gray
-    try {
-        $response = Invoke-WebRequest -Uri "https://github.com/ciribob/DCS-SimpleRadioStandalone/releases/latest" -UseBasicParsing
-        $version = $response.BaseResponse.ResponseUri.AbsoluteUri.Split('/')[-1].TrimStart('v')
-        $downloadUrl = "https://github.com/ciribob/DCS-SimpleRadioStandalone/releases/download/$version/DCS-SimpleRadioStandalone-$version.zip"
-        Write-Host "[DEBUG] Version obtenida: $version" -ForegroundColor Green
-        Write-Host "[DEBUG] URL de descarga construida: $downloadUrl" -ForegroundColor Gray
-        Write-Host "[DEBUG] Get-SRSLatestDownloadUrl retorna: Success = true" -ForegroundColor Gray
-        return @{ Success = $true; Version = $version; DownloadUrl = $downloadUrl }
-    } catch {
-        Write-Host "[ERROR] No se pudo obtener el enlace de GitHub: $($_.Exception.Message)" -ForegroundColor Red
-        Write-Host "[DEBUG] Get-SRSLatestDownloadUrl retorna: Success = false" -ForegroundColor Gray
-        return @{ Success = $false; Version = $null; DownloadUrl = $null }
+    if (-not $Version) {
+        $latest = Get-SRSLatestVersion
+        if (-not $latest.Success) {
+            Write-Host "[DEBUG] Get-SRSLatestDownloadUrl retorna: Success = false" -ForegroundColor Gray
+            return @{ Success = $false; Version = $null; DownloadUrl = $null }
+        }
+        $Version = $latest.Version
     }
+    $downloadUrl = "https://github.com/ciribob/DCS-SimpleRadioStandalone/releases/download/$Version/DCS-SimpleRadioStandalone-$Version.zip"
+    Write-Host "[DEBUG] URL de descarga construida: $downloadUrl" -ForegroundColor Gray
+    Write-Host "[DEBUG] Get-SRSLatestDownloadUrl retorna: Success = true" -ForegroundColor Gray
+    return @{ Success = $true; Version = $Version; DownloadUrl = $downloadUrl }
 }
 
 # === FUNCION 4: Descargar ZIP ===
@@ -170,10 +186,13 @@ function Download-SRSLatestZip {
                 return @{ Success = $true; FilePath = $destinationPath }
             }
         }
-        Write-Host "Descargando SRS ZIP..." -ForegroundColor White
+        Write-Host "Descargando SRS ZIP (~290 MB, sin barra de progreso para ir mas rapido)..." -ForegroundColor White
         Write-Host "Destino: $destinationPath" -ForegroundColor Gray
         Write-Host "[DEBUG] Iniciando descarga desde: $DownloadUrl" -ForegroundColor Gray
-        Invoke-WebRequest -Uri $DownloadUrl -OutFile $destinationPath -UseBasicParsing
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        Invoke-WebRequest -Uri $DownloadUrl -OutFile $destinationPath -UseBasicParsing -ErrorAction Stop
+        $sw.Stop()
+        Write-Host "[DEBUG] Descarga terminada en $([math]::Round($sw.Elapsed.TotalSeconds,1)) s" -ForegroundColor Gray
         $size = (Get-Item $destinationPath).Length
         if ($size -lt $minSizeBytes) {
             Write-Host "Descarga terminada pero parece corrupto ($([math]::Round($size/1MB,1)) MB)" -ForegroundColor Red
@@ -294,7 +313,7 @@ function Get-GitHubFileDates {
     if (Test-Path $logFile) {
         try {
             $logData = Get-Content $logFile -Raw | ConvertFrom-Json
-            if (-not $logData.PSObject.Properties.Name -contains 'Calls') {
+            if (-not ($logData.PSObject.Properties.Name -contains 'Calls')) {
                 $logData = @{ Calls = @() }
             }
             Write-Host "[DEBUG] Log cargado correctamente" -ForegroundColor Gray
@@ -317,8 +336,9 @@ function Get-GitHubFileDates {
     }
     $lastCallTime = if ($recentCalls.Count -gt 0) { $recentCalls[-1] } else { $null }
     $canMakeAPICall = $true
-    if ($recentCalls.Count -ge $maxCallsPerHour) {
-        Write-Host "[DEBUG] Rate limit alcanzado (45 llamadas/hora)" -ForegroundColor Yellow
+    # Cada ejecucion hace una llamada por archivo: hay que tener hueco para todas
+    if (($recentCalls.Count + $FileNames.Count) -gt $maxCallsPerHour) {
+        Write-Host "[DEBUG] Rate limit: $($recentCalls.Count) llamadas en la ultima hora, no caben $($FileNames.Count) mas (max $maxCallsPerHour)" -ForegroundColor Yellow
         $canMakeAPICall = $false
     }
     elseif ($lastCallTime -and (($currentTime - $lastCallTime).TotalSeconds -lt $minSecondsBetweenCalls)) {
@@ -352,10 +372,17 @@ function Get-GitHubFileDates {
     if ($canMakeAPICall) {
         $headers = @{ "User-Agent" = "SRS-Automatic-Installer" }
         Write-Host "[DEBUG] Iniciando llamadas a GitHub API para $($FileNames.Count) archivos..." -ForegroundColor Gray
+        $callsThisRun = @()
+        $rateLimited = $false
         foreach ($name in $FileNames) {
+            if ($rateLimited) {
+                $remoteDates[$name] = [DateTime]::new(2000,1,1)
+                continue
+            }
             try {
                 $apiUrl = "https://api.github.com/repos/LetalDark/DCS-Automatico/commits?path=$name&ref=main&per_page=1"
                 Write-Host "[DEBUG] Llamando API para: $name" -ForegroundColor Gray
+                $callsThisRun += (Get-Date).ToString("o")
                 $response = Invoke-WebRequest -Uri $apiUrl -Headers $headers -UseBasicParsing -TimeoutSec 15 -ErrorAction Stop
                 $commits = $response.Content | ConvertFrom-Json
                 if ($commits -and $commits.Count -gt 0) {
@@ -371,20 +398,30 @@ function Get-GitHubFileDates {
             } catch {
                 Write-Host "[DEBUG] Error en API para $name : $($_.Exception.Message)" -ForegroundColor Red
                 $remoteDates[$name] = [DateTime]::new(2000,1,1)
+                # 403/429 = GitHub nos ha limitado: no seguir gastando llamadas
+                $status = $null
+                try { $status = [int]$_.Exception.Response.StatusCode } catch { }
+                if ($status -eq 403 -or $status -eq 429) {
+                    Write-Host "[DEBUG] GitHub ha limitado las llamadas (HTTP $status). Se omiten las restantes." -ForegroundColor Yellow
+                    $rateLimited = $true
+                }
             }
             Start-Sleep -Milliseconds 800
         }
+        # === Guardar log SIEMPRE: cada llamada cuenta para el limite de GitHub ===
+        # Solo se conservan las de la ultima hora para que el archivo no crezca sin fin
+        $keptCalls = @($recentCalls | ForEach-Object { $_.ToString("o") }) + $callsThisRun
+        ([PSCustomObject]@{ Calls = $keptCalls }) | ConvertTo-Json -Depth 10 | Set-Content $logFile -Force
+        Write-Host "[DEBUG] Log guardado: $($callsThisRun.Count) llamadas en esta ejecucion" -ForegroundColor Gray
         # === Guardar cache SOLO si conseguimos datos reales ===
         if ($fetchedSuccessfully) {
             $datesObj = [PSCustomObject]@{}
-            foreach ($k in $remoteDates.Keys) { 
-                $datesObj | Add-Member -NotePropertyName $k -NotePropertyValue $remoteDates[$k].ToString("o") 
+            foreach ($k in $remoteDates.Keys) {
+                $datesObj | Add-Member -NotePropertyName $k -NotePropertyValue $remoteDates[$k].ToString("o")
             }
             $cacheObj = [PSCustomObject]@{ Timestamp = $currentTime.ToString("o"); Dates = $datesObj }
             $cacheObj | ConvertTo-Json -Depth 10 | Set-Content $cacheFile -Force
-            $logData.Calls += $currentTime.ToString("o")
-            $logData | ConvertTo-Json -Depth 10 | Set-Content $logFile -Force
-            Write-Host "[DEBUG] Cache y log guardados correctamente" -ForegroundColor Green
+            Write-Host "[DEBUG] Cache guardada correctamente" -ForegroundColor Green
         } else {
             Write-Host "[DEBUG] NO se guardo cache (rate limit o errores)" -ForegroundColor Yellow
         }
@@ -567,10 +604,6 @@ function Create-DesktopShortcut {
 # Actualizar el launcher antes de continuar
 Update-RadioBat
 
-# === FIX CONEXION SEGURA ===
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls13
-
 Write-Host "[DEBUG] === INICIO DEL SCRIPT PRINCIPAL ===" -ForegroundColor Gray
 Write-Host "[DEBUG] Usando carpeta completa en AppData: $env:LOCALAPPDATA\DCS-SimpleRadio-Standalone" -ForegroundColor Gray
 
@@ -603,7 +636,11 @@ if ($ultima.Success) {
 }
 
 # === LOGICA DE DECISION ===
-if (-not $instalado.Installed) {
+if ($Reinstalar) {
+    Write-Host "Opcion -Reinstalar: se descargara e instalara SRS de nuevo." -ForegroundColor Yellow
+    $accionRealizada = $true
+}
+elseif (-not $instalado.Installed) {
     Write-Host "SRS no esta instalado. Procediendo con la instalacion automatica..." -ForegroundColor Yellow
     $accionRealizada = $true
 }
@@ -621,7 +658,7 @@ elseif ($instalado.Installed -and $ultima.Success -and $instalado.Version -ne $u
 # === EJECUCION DE INSTALACION (sin elevacion) ===
 if ($accionRealizada) {
     Write-Host "[DEBUG] Iniciando proceso de descarga e instalacion..." -ForegroundColor Gray
-    $descarga = Get-SRSLatestDownloadUrl
+    $descarga = Get-SRSLatestDownloadUrl -Version $ultima.Version
     if ($descarga.Success) {
         $resultadoDescarga = Download-SRSLatestZip -DownloadUrl $descarga.DownloadUrl
         if ($resultadoDescarga.Success) {
@@ -632,6 +669,12 @@ if ($accionRealizada) {
                 $fix = Fix-SRSInstallation
                 if ($fix.Success) {
                     Write-Host "[DEBUG] Instalacion completada sin necesidad de administrador" -ForegroundColor Green
+                }
+                # === Limpiar ZIPs: ya instalado, no hace falta guardarlos (~290 MB cada uno) ===
+                $tempFolder = Split-Path $resultadoDescarga.FilePath -Parent
+                Get-ChildItem -Path $tempFolder -Filter "DCS-SimpleRadioStandalone-*.zip" -File -ErrorAction SilentlyContinue | ForEach-Object {
+                    Write-Host "[DEBUG] Borrando ZIP ya instalado/antiguo: $($_.Name)" -ForegroundColor Gray
+                    Remove-Item $_.FullName -Force -ErrorAction SilentlyContinue
                 }
             }
         }
