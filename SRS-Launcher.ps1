@@ -693,9 +693,11 @@ function Create-DesktopShortcut {
 }
 
 # === FUNCION 9: Abrir SRS y conectar todo automaticamente ===
-# Abre SC-Radio con -host=<LastServer> -eam: SRS conecta solo al servidor y despues al EAM,
-# y arranca mostrando el panel de radios. La contrasena EAM la toma SRS del favorito de ese
-# servidor (columna 4 de FavouriteServers.csv; el script nunca la lee ni la escribe).
+# Con SC-Radio 2.4.1.0-sc.3 o posterior abre SRS con solo "-eam": SRS conecta al servidor
+# favorito por defecto (la estrella de la pestana Servidores; si no hay ninguna, el primero) y
+# despues al EAM, y arranca mostrando el panel de radios. Con un SC-Radio anterior (que no lo
+# entiende) abre con -host=<LastServer> -eam, como antes. La contrasena EAM la toma SRS del
+# favorito (columna 4 de FavouriteServers.csv; el script nunca la lee ni la escribe).
 # El resultado se lee de clientlog.txt ("SC-Radio EAM: ...").
 # Si algo falla solo avisa: SRS queda abierto y se puede conectar a mano desde el engranaje.
 #
@@ -732,6 +734,71 @@ function Request-EAMPassword([string]$File) {
     return Get-SavedEAMPassword $File
 }
 
+# --- Eleccion de servidor y argumentos de arranque (funciones puras: no tocan nada, se pueden probar solas) ---
+
+# SC-Radio entiende "-eam" sin "-host" (conecta solo al favorito por defecto) desde la 2.4.1.0-sc.3.
+# Se decide por el ProductVersion del exe: el workflow de releases lo deja igual que el tag
+# "<version oficial>-sc.<N>" (y lo comprueba), el script ya lo lee y no cuesta una llamada a GitHub
+# ni un archivo extra. Una version que no se entiende cuenta como anterior: "-host=... -eam" lo
+# aceptan todos los forks, asi que ese es el camino seguro.
+function Test-ForkEamFavorito([string]$ProductVersion, [string]$Minima = '2.4.1.0-sc.3') {
+    $patron = '^(\d+(?:\.\d+){1,3})-sc\.(\d+)'
+    $v = [regex]::Match($ProductVersion, $patron)
+    $m = [regex]::Match($Minima, $patron)
+    if (-not $v.Success -or -not $m.Success) { return $false }
+    $verV = [version]$v.Groups[1].Value; $verM = [version]$m.Groups[1].Value
+    if ($verV -ne $verM) { return ($verV -gt $verM) }
+    return ([int]$v.Groups[2].Value -ge [int]$m.Groups[2].Value)
+}
+
+# Lee FavouriteServers.csv con el mismo criterio que SC-Radio: nombre,direccion,defecto,contrasena;
+# una fila necesita 3 columnas como minimo y la 3 debe ser True/False (si no, SC-Radio la ignora).
+# De la columna 4 solo se mira si esta vacia: su valor nunca se lee.
+function Read-Favoritos([string]$File) {
+    $favs = @()
+    if (-not (Test-Path $File)) { return $favs }
+    foreach ($linea in @(Get-Content $File)) {
+        $c = $linea.Split(',')
+        $defecto = $false
+        if ($c.Count -lt 3 -or -not [bool]::TryParse($c[2], [ref]$defecto)) { continue }
+        $favs += [PSCustomObject]@{ Nombre = $c[0]; Direccion = $c[1]; Defecto = $defecto; TienePass = ($c.Count -ge 4 -and $c[3].Trim() -ne '') }
+    }
+    return $favs
+}
+
+# Favorito por defecto, como SC-Radio: el primero con defecto True; si ninguno, el primero de la lista.
+function Get-FavoritoPorDefecto($Favs) {
+    $Favs = @($Favs | Where-Object { $_ })
+    $d = @($Favs | Where-Object { $_.Defecto }) | Select-Object -First 1
+    if ($d) { return $d }
+    return ($Favs | Select-Object -First 1)
+}
+
+# Plan de arranque: Modo = Favorito (fork nuevo: solo -eam), LastServer (fork anterior: -host=<LastServer> -eam)
+# o SinServidor (fork anterior y sin LastServer: se abre sin conectar). Fav = favorito implicado (o $null).
+# NecesitaPass = hay que tener una contrasena propia para pasarla por SRS_EAM_PASSWORD: el favorito no la
+# trae, o (solo con LastServer) el servidor no esta entre los favoritos. Sin ningun favorito en modo Favorito
+# no se pide nada: SC-Radio avisa con "SC-Radio EAM: sin favorito (...)".
+function Get-PlanAutoConexion([string]$ProductVersion, $Favs, [string]$LastServer) {
+    $Favs = @($Favs | Where-Object { $_ })
+    if (Test-ForkEamFavorito $ProductVersion) {
+        $fav = Get-FavoritoPorDefecto $Favs
+        $server = $null
+        if ($fav) { $server = $fav.Direccion }
+        return [PSCustomObject]@{ Modo = 'Favorito'; Server = $server; Fav = $fav; Args = @('-eam'); NecesitaPass = [bool]($fav -and -not $fav.TienePass) }
+    }
+    if (-not $LastServer) {
+        return [PSCustomObject]@{ Modo = 'SinServidor'; Server = $null; Fav = $null; Args = @(); NecesitaPass = $false }
+    }
+    # Mismo criterio que SC-Radio: el favorito cuya direccion es la del servidor (con o sin puerto).
+    $fav = $null
+    foreach ($f in $Favs) {
+        if ($f.Direccion -eq $LastServer -or $f.Direccion -like "${LastServer}:*" -or $LastServer -like "$($f.Direccion):*") { $fav = $f; break }
+    }
+    $necesita = $true
+    if ($fav) { $necesita = -not $fav.TienePass }
+    return [PSCustomObject]@{ Modo = 'LastServer'; Server = $LastServer; Fav = $fav; Args = @("-host=$LastServer", '-eam'); NecesitaPass = $necesita }
+}
 function Start-SRSAutoConnect {
     param(
         [string]$ExePath,
@@ -742,43 +809,40 @@ function Start-SRSAutoConnect {
     $passFile  = Join-Path $clientDir "eam-password.dat"
     Write-Host "[DEBUG] Iniciando Start-SRSAutoConnect..." -ForegroundColor Gray
 
-    # --- Servidor: LastServer de global.cfg ---
-    $server = $null
+    # --- Que fork hay instalado, a que servidor conectar y con que argumentos ---
+    $version = (Get-Item $ExePath).VersionInfo.ProductVersion
+    $lastServer = $null
     $cfg = Join-Path $clientDir "global.cfg"
     if (Test-Path $cfg) {
         $m = Select-String -Path $cfg -Pattern '^LastServer=(.+)$' | Select-Object -First 1
-        if ($m) { $server = $m.Matches[0].Groups[1].Value.Trim() }
+        if ($m) { $lastServer = $m.Matches[0].Groups[1].Value.Trim() }
     }
-    if (-not $server) {
+    $favs = @(Read-Favoritos (Join-Path $clientDir "FavouriteServers.csv"))
+    $plan = Get-PlanAutoConexion $version $favs $lastServer
+    $server = $plan.Server
+    Write-Host "[DEBUG] SC-Radio $version, modo de conexion: $($plan.Modo), argumentos: $($plan.Args -join ' ')" -ForegroundColor Gray
+
+    if ($plan.Modo -eq 'SinServidor') {
         Write-Host "[INFO] No hay ultimo servidor en global.cfg: se abre SRS sin conexion automatica" -ForegroundColor Yellow
         Start-Process -FilePath $ExePath -WorkingDirectory $clientDir
         return
     }
 
-    # --- Favorito del servidor (su columna 4 es la contrasena EAM; solo se mira si esta vacia) ---
-    $favFile = Join-Path $clientDir "FavouriteServers.csv"
-    $favs = @()
-    if (Test-Path $favFile) {
-        $favs = @(Get-Content $favFile | Where-Object { $_.Trim() } | ForEach-Object {
-            $c = $_.Split(',')
-            [PSCustomObject]@{ Nombre = $c[0]; Direccion = $c[1]; Defecto = $c[2]; TienePass = ($c.Count -ge 4 -and $c[3].Trim() -ne '') }
-        })
-    }
-    # Mismo criterio que SC-Radio: el favorito cuya direccion es la del servidor (con o sin puerto).
-    $idx = -1
-    for ($i = 0; $i -lt $favs.Count; $i++) {
-        if ($favs[$i].Direccion -eq $server -or $favs[$i].Direccion -like "${server}:*" -or $server -like "$($favs[$i].Direccion):*") { $idx = $i; break }
-    }
-
     # --- Contrasena EAM: favorito > guardada en este PC > pedirla (antes de abrir SRS) ---
     $savedPass = $null
     if ($CambiarContrasenaEAM) { Remove-Item $passFile -Force -ErrorAction SilentlyContinue }
-    if ($idx -lt 0 -or -not $favs[$idx].TienePass) {
+    if ($plan.NecesitaPass) {
         $savedPass = Get-SavedEAMPassword $passFile
         if (-not $savedPass) { $savedPass = Request-EAMPassword $passFile }
     }
 
-    Write-Host "[AUTO] Abriendo SRS y conectando a $server (servidor + EAM)..." -ForegroundColor Cyan
+    if ($plan.Modo -eq 'Favorito' -and $plan.Fav) {
+        Write-Host "[AUTO] Abriendo SRS y conectando al servidor favorito '$($plan.Fav.Nombre)' ($server) (servidor + EAM)..." -ForegroundColor Cyan
+    } elseif ($plan.Modo -eq 'Favorito') {
+        Write-Host "[INFO] No hay servidores favoritos: SRS se abre y avisa; conecta a mano." -ForegroundColor Yellow
+    } else {
+        Write-Host "[AUTO] Abriendo SRS y conectando a $server (servidor + EAM)..." -ForegroundColor Cyan
+    }
     $logFile = Join-Path $clientDir "clientlog.txt"
     $inicio  = Get-Date
 
@@ -787,7 +851,7 @@ function Start-SRSAutoConnect {
     # Si el favorito del servidor ya trae contrasena, SRS usa esa y aqui no se pasa nada.
     if ($savedPass) { $env:SRS_EAM_PASSWORD = $savedPass }
     try {
-        Start-Process -FilePath $ExePath -WorkingDirectory $clientDir -ArgumentList "-host=$server", "-eam" | Out-Null
+        Start-Process -FilePath $ExePath -WorkingDirectory $clientDir -ArgumentList $plan.Args | Out-Null
     } finally {
         Remove-Item Env:SRS_EAM_PASSWORD -ErrorAction SilentlyContinue
     }
@@ -811,7 +875,16 @@ function Start-SRSAutoConnect {
         Write-Host "        SRS sigue abierto: pulsa el engranaje del panel de radios y conecta a mano." -ForegroundColor Yellow
     }
     elseif ($texto -like 'conectado como*') {
-        Write-Host "[OK] Conectado al servidor $server y al EAM $($texto.Substring(10))" -ForegroundColor Green
+        if ($server) {
+            Write-Host "[OK] Conectado al servidor $server y al EAM $($texto.Substring(10))" -ForegroundColor Green
+        } else {
+            Write-Host "[OK] Conectado al EAM $($texto.Substring(10))" -ForegroundColor Green
+        }
+    }
+    elseif ($texto -like 'sin favorito*') {
+        Write-Host "[AVISO] No hay ningun servidor favorito al que conectar." -ForegroundColor Yellow
+        Write-Host "        Anade uno en la pestana Servidores de SC-Radio y marcalo con la estrella (el favorito por defecto)." -ForegroundColor Yellow
+        Write-Host "        SRS sigue abierto: conecta a mano mientras tanto." -ForegroundColor Yellow
     }
     else {
         if ($texto -like 'no conectado*' -and $savedPass) {
