@@ -439,6 +439,81 @@ function Get-GitHubFileDates {
     return $remoteDates
 }
 
+# === FUNCION 6b: Fusionar FavouriteServers.csv del repo con el del usuario ===
+# Formato de cada fila: Nombre,Direccion,EsDefecto,Contrasena (la escribe y la lee SC-Radio).
+# El CSV local es del usuario (lleva su contrasena EAM y su servidor por defecto), asi que no
+# se sobrescribe: de cada fila del repo, si su direccion ya esta en local solo se actualiza el
+# nombre; si no esta, se anade. Las filas locales, su columna 4 y su marca de defecto se
+# conservan. Una fila nueva solo lleva la marca de defecto si en local no hay ninguna.
+# La columna 4 nunca se muestra ni se registra: solo se escriben nombres y recuentos.
+function Merge-FavouriteServers {
+    param(
+        [Parameter(Mandatory = $true)][string]$RepoFile,
+        [Parameter(Mandatory = $true)][string]$LocalFile
+    )
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    # Sin archivo local: se copia tal cual, como siempre
+    if (-not (Test-Path $LocalFile)) {
+        Copy-Item -Path $RepoFile -Destination $LocalFile -Force
+        Write-Host "Favoritos: no habia archivo local, se copia el del repositorio" -ForegroundColor White
+        return
+    }
+    $localLines = @([System.IO.File]::ReadAllLines($LocalFile, $utf8))
+    $repoLines  = @([System.IO.File]::ReadAllLines($RepoFile, $utf8))
+
+    # Filas locales: se guardan tal cual; solo se rehace la linea si se cambia el nombre
+    $out = New-Object System.Collections.ArrayList
+    $byAddress = @{}      # direccion (minusculas) -> indice en $out
+    $hayDefecto = $false
+    foreach ($line in $localLines) {
+        if (-not $line.Trim()) { continue }
+        [void]$out.Add($line)
+        $p = $line.Split(',')
+        if ($p.Count -ge 3) {
+            $key = $p[1].Trim().ToLowerInvariant()
+            if ($key -and -not $byAddress.ContainsKey($key)) { $byAddress[$key] = $out.Count - 1 }
+            if ($p[2].Trim() -ieq 'True') { $hayDefecto = $true }
+        }
+    }
+
+    $anadidos = @()
+    $renombrados = @()
+    foreach ($line in $repoLines) {
+        if (-not $line.Trim()) { continue }
+        $r = @($line.Split(','))
+        if ($r.Count -lt 3 -or -not $r[1].Trim()) { continue }   # fila que SC-Radio tampoco leeria
+        $name = $r[0]
+        $key  = $r[1].Trim().ToLowerInvariant()
+        if ($byAddress.ContainsKey($key)) {
+            $i = $byAddress[$key]
+            $p = $out[$i].Split(',')
+            if ($p.Count -ge 3 -and $p[0] -cne $name) {
+                $p[0] = $name
+                $out[$i] = ($p -join ',')
+                $renombrados += $name
+            }
+        } else {
+            while ($r.Count -lt 4) { $r += '' }
+            if ($hayDefecto) { $r[2] = 'False' }
+            elseif ($r[2].Trim() -ieq 'True') { $hayDefecto = $true }
+            [void]$out.Add(($r -join ','))
+            $byAddress[$key] = $out.Count - 1
+            $anadidos += $name
+        }
+    }
+
+    if ($anadidos.Count -eq 0 -and $renombrados.Count -eq 0) {
+        Write-Host "Favoritos: sin cambios (ya estan todos los del repositorio)" -ForegroundColor White
+        return
+    }
+    # Se escribe como SC-Radio (UTF-8 sin BOM, una fila por linea con CRLF) y se sustituye de una vez
+    $tmp = "$LocalFile.nuevo"
+    [System.IO.File]::WriteAllText($tmp, (($out -join "`r`n") + "`r`n"), $utf8)
+    Move-Item -Path $tmp -Destination $LocalFile -Force
+    if ($anadidos.Count -gt 0)     { Write-Host "Favoritos anadidos: $($anadidos -join ', ')" -ForegroundColor Green }
+    if ($renombrados.Count -gt 0)  { Write-Host "Favoritos renombrados: $($renombrados -join ', ')" -ForegroundColor Green }
+}
+
 # === FUNCION 7: Actualizar archivos custom SRS (si no existe = descargar siempre) ===
 function Update-CustomSRSFiles {
     param(
@@ -542,7 +617,18 @@ function Update-CustomSRSFiles {
             try {
                 Write-Host "Descargando archivo desde GitHub..." -ForegroundColor White
                 Write-Host "[DEBUG] URL: $url" -ForegroundColor Gray
-                Invoke-WebRequest -Uri $url -OutFile $localFullPath -UseBasicParsing -TimeoutSec 30
+                if ($file.Name -eq "FavouriteServers.csv" -and (Test-Path $localFullPath)) {
+                    # El CSV local es del usuario (contrasena, defecto): se fusiona, no se sobrescribe
+                    $repoCopy = "$localFullPath.repo"
+                    try {
+                        Invoke-WebRequest -Uri $url -OutFile $repoCopy -UseBasicParsing -TimeoutSec 30
+                        Merge-FavouriteServers -RepoFile $repoCopy -LocalFile $localFullPath
+                    } finally {
+                        Remove-Item $repoCopy -Force -ErrorAction SilentlyContinue
+                    }
+                } else {
+                    Invoke-WebRequest -Uri $url -OutFile $localFullPath -UseBasicParsing -TimeoutSec 30
+                }
                 if ($remoteDate) {
                     (Get-Item $localFullPath).LastWriteTime = $remoteDate
                     Write-Host "[DEBUG] Fecha del archivo actualizada a remota" -ForegroundColor Gray
