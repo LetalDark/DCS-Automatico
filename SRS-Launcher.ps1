@@ -699,7 +699,7 @@ function Create-DesktopShortcut {
 # entiende) abre con -host=<LastServer> -eam, como antes. La contrasena EAM la toma SRS del
 # favorito (columna 4 de FavouriteServers.csv; el script nunca la lee ni la escribe).
 # El resultado se lee de clientlog.txt ("SC-Radio EAM: ...").
-# Si algo falla solo avisa: SRS queda abierto y se puede conectar a mano desde el engranaje.
+# Si algo falla solo avisa: SRS queda abierto y se puede conectar a mano (ver Get-AvisoConexionManual).
 #
 # Contrasena EAM: si el favorito no la trae (el CSV del repo no la lleva: se dice por voz),
 # se pide UNA vez en la consola y se guarda en eam-password.dat cifrada con DPAPI de Windows
@@ -719,14 +719,33 @@ function Get-SavedEAMPassword([string]$File) {
     }
 }
 
-function Request-EAMPassword([string]$File) {
+# Texto de "conecta a mano" segun el fork. Con SC-Radio 2.4.1.0-sc.3 o posterior (-ForkNuevo) el
+# bloque EAM y el boton Conectar estan ocultos (ya no hay engranaje donde conectar): la contrasena
+# se pone en Ajustes > Servidores y se pulsa el icono de conexion del panel. Con un fork anterior
+# sigue valiendo el engranaje del panel de radios.
+function Get-AvisoConexionManual([bool]$ForkNuevo) {
+    if ($ForkNuevo) {
+        return "pon la contrasena en Ajustes > Servidores (o marca el servidor con la estrella) y pulsa el icono de conexion del panel."
+    }
+    return "pulsa el engranaje del panel de radios y conecta a mano."
+}
+
+function Request-EAMPassword([string]$File, [bool]$ForkNuevo = $false) {
     Write-Host ""
     Write-Host "=== Contrasena EAM (la primera vez) ===" -ForegroundColor Cyan
     Write-Host "Escribe la contrasena de coalicion EAM que os dicen por voz." -ForegroundColor White
-    Write-Host "Se guarda cifrada en este PC y no se vuelve a pedir. Enter vacio = conectar el EAM a mano." -ForegroundColor Gray
+    if ($ForkNuevo) {
+        Write-Host "Se guarda cifrada en este PC y no se vuelve a pedir. Enter vacio = sin EAM por ahora (despues: Ajustes > Servidores y el icono de conexion del panel)." -ForegroundColor Gray
+    } else {
+        Write-Host "Se guarda cifrada en este PC y no se vuelve a pedir. Enter vacio = conectar el EAM a mano." -ForegroundColor Gray
+    }
     $sec = Read-Host "Contrasena EAM" -AsSecureString
     if ($sec.Length -eq 0) {
-        Write-Host "[INFO] Sin contrasena: el EAM se conecta a mano" -ForegroundColor Yellow
+        if ($ForkNuevo) {
+            Write-Host "[INFO] Sin contrasena: el EAM no se conecta solo. Despues: $(Get-AvisoConexionManual $true)" -ForegroundColor Yellow
+        } else {
+            Write-Host "[INFO] Sin contrasena: el EAM se conecta a mano" -ForegroundColor Yellow
+        }
         return $null
     }
     $sec | ConvertFrom-SecureString | Set-Content $File -Force
@@ -833,13 +852,13 @@ function Start-SRSAutoConnect {
     if ($CambiarContrasenaEAM) { Remove-Item $passFile -Force -ErrorAction SilentlyContinue }
     if ($plan.NecesitaPass) {
         $savedPass = Get-SavedEAMPassword $passFile
-        if (-not $savedPass) { $savedPass = Request-EAMPassword $passFile }
+        if (-not $savedPass) { $savedPass = Request-EAMPassword $passFile ($plan.Modo -eq 'Favorito') }
     }
 
     if ($plan.Modo -eq 'Favorito' -and $plan.Fav) {
         Write-Host "[AUTO] Abriendo SRS y conectando al servidor favorito '$($plan.Fav.Nombre)' ($server) (servidor + EAM)..." -ForegroundColor Cyan
     } elseif ($plan.Modo -eq 'Favorito') {
-        Write-Host "[INFO] No hay servidores favoritos: SRS se abre y avisa; conecta a mano." -ForegroundColor Yellow
+        Write-Host "[INFO] No hay servidores favoritos: SRS se abre y avisa; anade uno y marcalo con la estrella." -ForegroundColor Yellow
     } else {
         Write-Host "[AUTO] Abriendo SRS y conectando a $server (servidor + EAM)..." -ForegroundColor Cyan
     }
@@ -870,9 +889,10 @@ function Start-SRSAutoConnect {
         }
     }
 
+    $manual = Get-AvisoConexionManual ($plan.Modo -eq 'Favorito')
     if (-not $texto) {
         Write-Host "[AVISO] No se ha podido confirmar la conexion en $($TimeoutSec + 30) s." -ForegroundColor Yellow
-        Write-Host "        SRS sigue abierto: pulsa el engranaje del panel de radios y conecta a mano." -ForegroundColor Yellow
+        Write-Host "        SRS sigue abierto: $manual" -ForegroundColor Yellow
     }
     elseif ($texto -like 'conectado como*') {
         if ($server) {
@@ -884,7 +904,7 @@ function Start-SRSAutoConnect {
     elseif ($texto -like 'sin favorito*') {
         Write-Host "[AVISO] No hay ningun servidor favorito al que conectar." -ForegroundColor Yellow
         Write-Host "        Anade uno en la pestana Servidores de SC-Radio y marcalo con la estrella (el favorito por defecto)." -ForegroundColor Yellow
-        Write-Host "        SRS sigue abierto: conecta a mano mientras tanto." -ForegroundColor Yellow
+        Write-Host "        SRS sigue abierto: cuando tengas el favorito, pulsa el icono de conexion del panel." -ForegroundColor Yellow
     }
     else {
         if ($texto -like 'no conectado*' -and $savedPass) {
@@ -894,7 +914,7 @@ function Start-SRSAutoConnect {
         } else {
             Write-Host "[AVISO] Conexion automatica incompleta: $texto" -ForegroundColor Yellow
         }
-        Write-Host "        SRS sigue abierto: pulsa el engranaje del panel de radios y conecta a mano." -ForegroundColor Yellow
+        Write-Host "        SRS sigue abierto: $manual" -ForegroundColor Yellow
     }
 }
 
