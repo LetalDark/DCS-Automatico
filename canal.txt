@@ -1,0 +1,6 @@
+# Canal del launcher. Interruptor de emergencia:
+#   ps1         = el launcher viejo hace todo el flujo antiguo (sin el exe).
+#   exe         = normal: el launcher viejo solo instala/abre YokaiRadio.exe y se cierra.
+#   exe-accesos = como exe y ademas cambia los accesos directos al exe.
+# Sin red o ilegible = como exe.
+exe
