@@ -3,6 +3,7 @@
 # -Reinstalar: fuerza descargar y reinstalar SRS aunque ya este en la ultima version (reparar / probar).
 # -SinAutoConexion: abre SRS sin conectar al servidor, EAM ni panel AWACS (como antes).
 # -CambiarContrasenaEAM: olvida la contrasena EAM guardada y la vuelve a pedir.
+# Primer paso visible: actualizar el launcher (SRS-Launcher.cmd y, segun canal.txt, el .exe); despues el flujo de la radio.
 # Antes de todo, segun canal.txt del repo (ps1 | exe | exe-accesos) puede pasar el control a YokaiRadio.exe (ver MIGRACION AL LAUNCHER .EXE).
 param([switch]$Reinstalar, [switch]$SinAutoConexion, [switch]$CambiarContrasenaEAM)
 
@@ -33,6 +34,9 @@ $ExeUrl    = "https://github.com/LetalDark/DCS-Automatico/releases/download/laun
 # SHA-256 de YokaiRadio.exe en la release launcher-v1.0.0 (el de su archivo YokaiRadio.exe.sha256). Mientras no sea un hash
 # de 64 caracteres hexadecimales la migracion queda desactivada (se sigue con el flujo de siempre).
 $ExeSha256 = "PENDIENTE-HASH-DE-LA-RELEASE-launcher-v1.0.0"
+
+# SRS-Launcher.cmd (lo que abre el acceso directo) se actualiza desde aqui, como PRIMER paso (ver Update-LauncherCmd).
+$CmdUrl    = "https://raw.githubusercontent.com/LetalDark/DCS-Automatico/refs/heads/main/SRS-Launcher.cmd"
 
 # "ps1" | "exe" | "exe-accesos" a partir del texto de canal.txt: primera linea con texto (sin vacias ni '#'), sin espacios ni BOM,
 # sin distinguir mayusculas. Cualquier otra cosa = $null. Igual que Canales.Parsear del exe.
@@ -381,6 +385,70 @@ function Invoke-MigracionExe {
         catch { Write-Host "[ERROR] No se pudieron cambiar los accesos: $($_.Exception.Message)" -ForegroundColor Red }
     }
     return $true
+}
+
+# === ACTUALIZAR SRS-Launcher.cmd (primer paso visible del script) ===
+# El .cmd que nos lanza sigue abierto mientras corremos: al terminar este PowerShell, cmd.exe vuelve a leer el archivo por la
+# posicion en la que se quedo, asi que reescribirlo mal ejecutaria lineas sueltas. Defensas (probadas con cmd real, ver guides/launcher.md):
+#  - el .cmd nuevo lleva "exit /b" dentro del bloque if (cmd analiza el bloque entero antes de ejecutarlo: despues ya no lee mas del archivo);
+#  - el unico .cmd anterior (1226 bytes) seguiria leyendo a partir del byte 1226: el nuevo no pasa de esos bytes, asi que ahi ya no hay nada;
+#  - se baja a un archivo temporal de la misma carpeta, se comprueba y se sustituye de golpe (nunca queda un .cmd a medias).
+# Se actualiza el .cmd que lleva el nombre de este script (SRS-Launcher.ps1 -> SRS-Launcher.cmd). Si no existe no se crea.
+# Devuelve Estado = Actualizado | AlDia | Omitido | Error. $Cmd y $Fuente (archivo o URL) existen solo para pruebas.
+function Update-LauncherCmd {
+    param([string]$Cmd = '', [string]$Fuente = '')
+    if (-not $Cmd) {
+        if (-not $PSCommandPath) { return [pscustomobject]@{ Estado = 'Omitido'; Detalle = 'sin ruta de script' } }
+        $Cmd = [System.IO.Path]::ChangeExtension($PSCommandPath, '.cmd')
+    }
+    if (-not $Fuente) { $Fuente = $script:CmdUrl }
+    $nombre = Split-Path $Cmd -Leaf
+    if (-not (Test-Path -LiteralPath $Cmd)) {
+        Write-Host "  No hay $nombre junto al script: no se toca nada." -ForegroundColor Gray
+        return [pscustomobject]@{ Estado = 'Omitido'; Detalle = "no existe $nombre" }
+    }
+    Write-Host "  Comprobando $nombre..." -ForegroundColor Gray
+    $nuevo = $Cmd + '.new'
+    try {
+        if ($Fuente -match '^https?://') {
+            Invoke-WebRequest -Uri $Fuente -OutFile $nuevo -UseBasicParsing -TimeoutSec 15 -ErrorAction Stop
+        } else {
+            Copy-Item -LiteralPath $Fuente -Destination $nuevo -Force -ErrorAction Stop
+        }
+        $bytesNuevo = [System.IO.File]::ReadAllBytes($nuevo)
+        # Lo bajado tiene que parecer el .cmd (no una pagina de error ni un archivo a medias).
+        $ini = 0
+        if ($bytesNuevo.Length -ge 3 -and $bytesNuevo[0] -eq 0xEF -and $bytesNuevo[1] -eq 0xBB -and $bytesNuevo[2] -eq 0xBF) { $ini = 3 }
+        $texto = [System.Text.Encoding]::ASCII.GetString($bytesNuevo, $ini, $bytesNuevo.Length - $ini)
+        if ($bytesNuevo.Length -lt 200 -or $bytesNuevo.Length -gt 20000 -or $texto -notmatch '(?i)^@echo off' -or $texto -notmatch 'SRS-Launcher\.ps1') {
+            throw "lo descargado no parece un SRS-Launcher.cmd ($($bytesNuevo.Length) bytes)"
+        }
+        $bytesLocal = [System.IO.File]::ReadAllBytes($Cmd)
+        $igual = ($bytesLocal.Length -eq $bytesNuevo.Length)
+        if ($igual) {
+            for ($i = 0; $i -lt $bytesLocal.Length; $i++) {
+                if ($bytesLocal[$i] -ne $bytesNuevo[$i]) { $igual = $false; break }
+            }
+        }
+        if ($igual) {
+            Write-Host "  $nombre ya esta al dia." -ForegroundColor Gray
+            return [pscustomobject]@{ Estado = 'AlDia'; Detalle = $nombre }
+        }
+        Write-Host "  Hay una version nueva de ${nombre}: actualizando..." -ForegroundColor Yellow
+        for ($intento = 1; $intento -le 3; $intento++) {
+            try { [System.IO.File]::Replace($nuevo, $Cmd, [NullString]::Value); break }
+            catch { if ($intento -eq 3) { throw }; Start-Sleep -Milliseconds 400 }
+        }
+        Write-Host "  $nombre actualizado." -ForegroundColor Green
+        return [pscustomobject]@{ Estado = 'Actualizado'; Detalle = $nombre }
+    }
+    catch {
+        Write-Host "  [AVISO] No se pudo actualizar ${nombre}: $($_.Exception.Message)" -ForegroundColor Yellow
+        return [pscustomobject]@{ Estado = 'Error'; Detalle = $_.Exception.Message }
+    }
+    finally {
+        Remove-Item -LiteralPath $nuevo -Force -ErrorAction SilentlyContinue
+    }
 }
 
 # === FUNCION AUXILIAR: Cerrar procesos SRS ===
@@ -1249,13 +1317,27 @@ function Start-SRSAutoConnect {
 
 # ====================== INICIO DEL SCRIPT ======================
 
-# Migracion al launcher .exe (canal.txt): si el exe toma el control, este script termina aqui.
-# SRS-Launcher.cmd ya no se reescribe desde aqui (Update-RadioBat se quito: cmd.exe leia el .cmd cambiado por su posicion antigua).
+# PRIMER paso visible, antes de nada de la radio: actualizar el launcher.
+#  (a) SRS-Launcher.cmd (sin el bug de lineas sueltas: ver Update-LauncherCmd).
+#  (b) Migracion al launcher .exe (canal.txt): si el exe toma el control, este script termina aqui.
+Write-Host "[AUTO-UPDATE] Actualizando launcher..." -ForegroundColor Cyan
+$resCmd = Update-LauncherCmd
 $argsExe = @()
 if ($Reinstalar) { $argsExe += '-Reinstalar' }
 if ($SinAutoConexion) { $argsExe += '-SinAutoConexion' }
 if ($CambiarContrasenaEAM) { $argsExe += '-CambiarContrasenaEAM' }
-if ((Invoke-MigracionExe -ArgumentosExe $argsExe) -eq $true) { exit }
+if ((Invoke-MigracionExe -ArgumentosExe $argsExe) -eq $true) {
+    Write-Host "[OK] Launcher al dia: se abre Yokai Radio" -ForegroundColor Green
+    exit
+}
+if ($resCmd.Estado -eq 'Error') {
+    Write-Host "[AVISO] Launcher sin comprobar: se sigue con la version que hay" -ForegroundColor Yellow
+} elseif ($resCmd.Estado -eq 'Actualizado') {
+    Write-Host "[OK] Launcher al dia ($($resCmd.Detalle) actualizado)" -ForegroundColor Green
+} else {
+    Write-Host "[OK] Launcher al dia" -ForegroundColor Green
+}
+Write-Host ""
 
 Write-Host "[DEBUG] === INICIO DEL SCRIPT PRINCIPAL ===" -ForegroundColor Gray
 Write-Host "[DEBUG] Usando carpeta completa en AppData: $env:LOCALAPPDATA\DCS-SimpleRadio-Standalone" -ForegroundColor Gray
