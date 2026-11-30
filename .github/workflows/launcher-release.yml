@@ -5,6 +5,9 @@ name: Launcher Release
 # La version del exe sale de <Version> en YokaiRadio/YokaiRadio.csproj: tiene que ser la misma que la del tag
 # (el workflow lo comprueba en el .exe ya publicado y, si no coincide, no crea la release).
 # Los launchers instalados se actualizan solos: leen releases/latest y bajan YokaiRadio.exe y YokaiRadio.exe.sha256.
+# La release lleva 3 archivos: YokaiRadio.exe y YokaiRadio.exe.sha256 (los que bajan el autoactualizador del exe y el relevo
+# de SRS-Launcher.ps1, por nombre: NO renombrarlos ni quitarlos) y YokaiRadio.zip (solo para bajar a mano desde el navegador:
+# lleva dentro el mismo YokaiRadio.exe; nadie lo descarga por codigo).
 # Sin firma digital. Todas las releases de este repo con tag launcher-v... son del launcher; "latest" es la ultima
 # release no marcada como pre-release, asi que cualquier otra release publicada despues dejaria de verse como launcher.
 
@@ -69,6 +72,29 @@ jobs:
           "{0} {1}: {2:N0} bytes, sha256 {3}" -f 'YokaiRadio.exe', $exeVersion, (Get-Item $exe).Length, $hash
           Get-ChildItem $env:OUT | Format-Table Name, Length
 
+      - name: Package zip
+        shell: pwsh
+        run: |
+          # YokaiRadio.zip = el mismo YokaiRadio.exe (ya publicado y con su hash escrito), para bajarlo desde el navegador.
+          $exe = Join-Path $env:OUT 'YokaiRadio.exe'
+          $zip = Join-Path $env:OUT 'YokaiRadio.zip'
+          Compress-Archive -Path $exe -DestinationPath $zip -CompressionLevel Optimal
+          # Se comprueba que el zip se abre y que el exe de dentro es byte a byte el del hash.
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $z = [IO.Compression.ZipFile]::OpenRead($zip)
+          try {
+            if ($z.Entries.Count -ne 1 -or $z.Entries[0].FullName -ne 'YokaiRadio.exe') {
+              throw "YokaiRadio.zip no contiene solo YokaiRadio.exe: $($z.Entries.FullName -join ', ')"
+            }
+            $tmp = Join-Path $env:RUNNER_TEMP 'zipcheck.exe'
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($z.Entries[0], $tmp, $true)
+          } finally { $z.Dispose() }
+          $hashZip = (Get-FileHash $tmp -Algorithm SHA256).Hash
+          $hashExe = (Get-FileHash $exe -Algorithm SHA256).Hash
+          Remove-Item $tmp -Force
+          if ($hashZip -ne $hashExe) { throw "El YokaiRadio.exe del zip no coincide con el publicado" }
+          Get-ChildItem $env:OUT | Format-Table Name, Length
+
       - name: Create release
         shell: pwsh
         env:
@@ -78,8 +104,9 @@ jobs:
           gh release create $env:TAG `
             (Join-Path $env:OUT 'YokaiRadio.exe') `
             (Join-Path $env:OUT 'YokaiRadio.exe.sha256') `
+            (Join-Path $env:OUT 'YokaiRadio.zip') `
             --verify-tag `
             --title "Yokai Radio launcher $($env:VERSION)" `
-            --notes "YokaiRadio.exe $($env:VERSION): el launcher del grupo. Los launchers instalados se actualizan solos. Sin firma digital (el archivo .sha256 sirve para comprobar que la descarga llego entera)." `
+            --notes "YokaiRadio.exe $($env:VERSION): el launcher del grupo. Los launchers instalados se actualizan solos. Para bajarlo a mano desde el navegador, usa YokaiRadio.zip (lleva dentro el mismo YokaiRadio.exe). Sin firma digital (el archivo .sha256 sirve para comprobar que la descarga llego entera)." `
             --latest
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
