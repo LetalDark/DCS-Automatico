@@ -24,7 +24,8 @@ $SrsRepo = "LetalDark/DCS-SimpleRadioStandalone"
 # === MIGRACION AL LAUNCHER .EXE (YokaiRadio.exe) ===
 # canal.txt (rama main del repo) es el interruptor: "ps1" = todo como siempre; "exe" = se instala y se usa
 # %LOCALAPPDATA%\Yokai Radio\YokaiRadio.exe sin tocar los accesos directos; "exe-accesos" = ademas se cambian los accesos
-# directos (escritorio, menu Inicio, anclados) para que apunten al exe. Sin red o con un canal.txt ilegible = ps1.
+# directos para que apunten al exe: solo el "SRS Yokai Radio.lnk" del escritorio y un "Yokai Radio.lnk" nuevo en el menu Inicio del usuario
+# (nunca se tocan los anclados de la barra de tareas ni del menu Inicio). Sin red o con un canal.txt ilegible = ps1.
 # Cualquier fallo (sin hash, descarga, hash malo, el exe no arranca...) = el flujo de siempre de este script.
 # El exe se baja de una release FIJA (no latest) y se comprueba con este SHA-256; despues el propio exe se actualiza solo.
 $CanalUrl  = "https://raw.githubusercontent.com/LetalDark/DCS-Automatico/refs/heads/main/canal.txt"
@@ -174,16 +175,14 @@ function Start-ExeLauncher([string]$Exe, [string[]]$Argumentos = @()) {
 
 # --- Accesos directos (solo con canal exe-accesos) ---
 
-# Carpetas donde buscar accesos. $Raiz (solo pruebas) = carpeta con Escritorio\, Inicio\ y Anclados\ en lugar de las reales.
+# Carpetas de los accesos. $Raiz (solo pruebas) = carpeta con Escritorio\ e Inicio\ en lugar de las reales.
 function Get-RutasAccesos([string]$Raiz = '') {
     if ($Raiz) {
-        return @{ Escritorio = (Join-Path $Raiz 'Escritorio'); Inicio = (Join-Path $Raiz 'Inicio'); Anclados = @((Join-Path $Raiz 'Anclados')) }
+        return @{ Escritorio = (Join-Path $Raiz 'Escritorio'); Inicio = (Join-Path $Raiz 'Inicio') }
     }
-    $pin = Join-Path $env:APPDATA 'Microsoft\Internet Explorer\Quick Launch\User Pinned'
     return @{
         Escritorio = [Environment]::GetFolderPath('Desktop')
         Inicio     = [Environment]::GetFolderPath('Programs')
-        Anclados   = @((Join-Path $pin 'TaskBar'), (Join-Path $pin 'StartMenu'))
     }
 }
 
@@ -225,8 +224,9 @@ function Write-ManifiestoAccesos([string]$Ruta, $Entradas) {
     [System.IO.File]::WriteAllText($Ruta, $json, (New-Object System.Text.UTF8Encoding($false)))
 }
 
-# Cambia al exe el acceso "SRS Yokai Radio.lnk" del escritorio y los del menu Inicio y anclados que apunten a SRS-Launcher.cmd o
-# Radio.bat (mismo icono; si no tenian uno propio, el del exe) y crea "Yokai Radio.lnk" en el menu Inicio si no hay ya uno al exe.
+# Cambia al exe el acceso "SRS Yokai Radio.lnk" del escritorio (el mismo que reescribe Create-DesktopShortcut) si apunta a
+# SRS-Launcher.cmd o Radio.bat (mismo icono; si no tenia uno propio, el del exe) y crea "Yokai Radio.lnk" en el menu Inicio del
+# usuario si no existe. Nada mas: ni otros accesos del menu Inicio ni los anclados de la barra de tareas.
 # Apunta en accesos.json (junto al exe) como era cada uno, para poder devolverlo. Idempotente: lo que ya apunta al exe no se toca.
 function Set-AccesosHaciaExe([string]$Exe, [string]$Raiz = '') {
     $carpetaExe = Split-Path $Exe -Parent
@@ -242,48 +242,31 @@ function Set-AccesosHaciaExe([string]$Exe, [string]$Raiz = '') {
         } catch { }
     }
 
-    # candidatos: ruta -> $true si esta en el menu Inicio
-    $candidatos = [ordered]@{}
-    $desk = Join-Path $rutas.Escritorio 'SRS Yokai Radio.lnk'
-    if (Test-Path -LiteralPath $desk) { $candidatos[$desk.ToLowerInvariant()] = @($desk, $false) }
-    if (Test-Path -LiteralPath $rutas.Inicio) {
-        Get-ChildItem -LiteralPath $rutas.Inicio -Filter '*.lnk' -File -Recurse -ErrorAction SilentlyContinue | ForEach-Object {
-            $candidatos[$_.FullName.ToLowerInvariant()] = @($_.FullName, $true)
-        }
-    }
-    foreach ($d in $rutas.Anclados) {
-        if (Test-Path -LiteralPath $d) {
-            Get-ChildItem -LiteralPath $d -Filter '*.lnk' -File -ErrorAction SilentlyContinue | ForEach-Object {
-                if (-not $candidatos.Contains($_.FullName.ToLowerInvariant())) { $candidatos[$_.FullName.ToLowerInvariant()] = @($_.FullName, $false) }
-            }
-        }
-    }
-
     $cambiados = 0
-    $inicioApuntaAlExe = $false
-    foreach ($c in $candidatos.Values) {
-        $ruta = $c[0]; $enInicio = $c[1]
-        $e = Read-Enlace $shell $ruta
-        if (-not $e) { continue }
-        $nombre = Get-NombreObjetivo $e.Objetivo
-        if ($nombre -ieq 'SRS-Launcher.cmd' -or $nombre -ieq 'Radio.bat') {
-            $icono = $e.Icono
-            if ((-not $icono) -or ($icono -match '^\s*,')) { $icono = "$Exe,0" }
-            try {
-                Write-Enlace $shell $ruta ([pscustomobject]@{ Objetivo = $Exe; Argumentos = ''; DirTrabajo = $carpetaExe; Icono = $icono; Ventana = 1 })
-                $entradas[$ruta.ToLowerInvariant()] = $e
-                $cambiados++
-                if ($enInicio) { $inicioApuntaAlExe = $true }
-                Write-Host "[DEBUG] Acceso cambiado al exe: $ruta" -ForegroundColor Gray
-            } catch {
-                Write-Host "[ERROR] No se pudo cambiar el acceso $ruta : $($_.Exception.Message)" -ForegroundColor Red
+
+    # 1. Escritorio
+    $desk = Join-Path $rutas.Escritorio 'SRS Yokai Radio.lnk'
+    if (Test-Path -LiteralPath $desk) {
+        $e = Read-Enlace $shell $desk
+        if ($e) {
+            $nombre = Get-NombreObjetivo $e.Objetivo
+            if ($nombre -ieq 'SRS-Launcher.cmd' -or $nombre -ieq 'Radio.bat') {
+                $icono = $e.Icono
+                if ((-not $icono) -or ($icono -match '^\s*,')) { $icono = "$Exe,0" }
+                try {
+                    Write-Enlace $shell $desk ([pscustomobject]@{ Objetivo = $Exe; Argumentos = ''; DirTrabajo = $carpetaExe; Icono = $icono; Ventana = 1 })
+                    $entradas[$desk.ToLowerInvariant()] = $e
+                    $cambiados++
+                    Write-Host "[DEBUG] Acceso del escritorio cambiado al exe: $desk" -ForegroundColor Gray
+                } catch {
+                    Write-Host "[ERROR] No se pudo cambiar el acceso $desk : $($_.Exception.Message)" -ForegroundColor Red
+                }
             }
-        } elseif ($enInicio -and $nombre -ieq 'YokaiRadio.exe') {
-            $inicioApuntaAlExe = $true
         }
     }
 
-    if (-not $inicioApuntaAlExe -and (Test-Path -LiteralPath $rutas.Inicio)) {
+    # 2. Menu Inicio del usuario: uno nuevo, solo si no existe ya
+    if (Test-Path -LiteralPath $rutas.Inicio) {
         $nuevo = Join-Path $rutas.Inicio 'Yokai Radio.lnk'
         if (-not (Test-Path -LiteralPath $nuevo)) {
             try {
@@ -340,7 +323,7 @@ function Invoke-MigracionExe {
         [string]$FuenteExe = '',    # pruebas: archivo local o URL del exe
         [string]$Sha256 = '',       # pruebas
         [string]$CarpetaExe = '',   # pruebas: en lugar de %LOCALAPPDATA%\Yokai Radio
-        [string]$RaizAccesos = ''   # pruebas: carpeta con Escritorio\, Inicio\ y Anclados\
+        [string]$RaizAccesos = ''   # pruebas: carpeta con Escritorio\ e Inicio\
     )
     if (-not $CarpetaExe) { $CarpetaExe = Join-Path $env:LOCALAPPDATA 'Yokai Radio' }
     if (-not $FuenteExe) { $FuenteExe = $script:ExeUrl }
