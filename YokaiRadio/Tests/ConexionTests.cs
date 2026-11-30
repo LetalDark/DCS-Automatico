@@ -224,11 +224,41 @@ public class ContrasenaEamTests : IDisposable
         return File.Exists(ruta) ? ruta : null;
     }
 
+    /// <summary>Modulos propios de Windows PowerShell 5.1. Si el proceso que lanza las pruebas trae un PSModulePath de PowerShell 7 (pasa en los runners de GitHub), 5.1 no consigue cargar Microsoft.PowerShell.Security.</summary>
+    private static string ModulosPs51() =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "System32", "WindowsPowerShell", "v1.0", "Modules");
+
+    /// <summary>Motivo por el que las pruebas con PowerShell 5.1 no pueden ejecutarse aqui, o null si pueden.</summary>
+    internal static string? MotivoSinPs51()
+    {
+        var ps = PowerShell51();
+        if (ps is null) return "no hay Windows PowerShell 5.1 en este equipo";
+        try
+        {
+            var psi = new ProcessStartInfo(ps) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
+            foreach (var a in new[] { "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "Import-Module Microsoft.PowerShell.Security -ErrorAction Stop; if (Get-Command ConvertTo-SecureString, ConvertFrom-SecureString -ErrorAction Stop) { 'OK' }" }) psi.ArgumentList.Add(a);
+            psi.Environment["PSModulePath"] = ModulosPs51();
+            using var p = Process.Start(psi)!;
+            var salida = p.StandardOutput.ReadToEnd();
+            p.StandardError.ReadToEnd();
+            if (!p.WaitForExit(60000)) { try { p.Kill(); } catch { } return "Windows PowerShell 5.1 no responde"; }
+            return p.ExitCode == 0 && salida.Contains("OK") ? null : "Windows PowerShell 5.1 no puede cargar el modulo Microsoft.PowerShell.Security (ConvertTo-SecureString) en este equipo";
+        }
+        catch (Exception e) { return "no se pudo lanzar Windows PowerShell 5.1: " + e.Message; }
+    }
+
+    /// <summary>[Fact] que se salta con motivo explicito si Windows PowerShell 5.1 no sirve para la comparacion.</summary>
+    public sealed class FactPs51Attribute : FactAttribute
+    {
+        public FactPs51Attribute() { var m = MotivoSinPs51(); if (m is not null) Skip = "Se salta: " + m; }
+    }
+
     /// <summary>Ejecuta un script en Windows PowerShell 5.1 pasando los datos por variables de entorno (nunca por la línea de comandos).</summary>
     private static string EjecutarPs(string ps, string script, params (string Nombre, string Valor)[] entorno)
     {
         var psi = new ProcessStartInfo(ps) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
         foreach (var a in new[] { "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script }) psi.ArgumentList.Add(a);
+        psi.Environment["PSModulePath"] = ModulosPs51();
         foreach (var (n, v) in entorno) psi.Environment[n] = v;
         using var p = Process.Start(psi)!;
         var salida = p.StandardOutput.ReadToEnd();
@@ -238,11 +268,10 @@ public class ContrasenaEamTests : IDisposable
         return salida.Trim();
     }
 
-    [Fact]
+    [FactPs51]
     public void PowerShell_51_escribe_el_dat_y_el_exe_lo_lee()
     {
-        var ps = PowerShell51();
-        if (ps is null) return; // sin Windows PowerShell 5.1 no hay nada que comparar
+        var ps = PowerShell51()!;
         var datPs = Path.Combine(_dir, "desde-ps.dat");
         // Request-EAMPassword del ps1: $sec | ConvertFrom-SecureString | Set-Content $File -Force
         EjecutarPs(ps, "$sec = ConvertTo-SecureString $env:YK_PRUEBA -AsPlainText -Force; $sec | ConvertFrom-SecureString | Set-Content $env:YK_DAT -Force",
@@ -251,11 +280,10 @@ public class ContrasenaEamTests : IDisposable
         Assert.Null(problema);
     }
 
-    [Fact]
+    [FactPs51]
     public void El_exe_escribe_el_dat_y_PowerShell_51_lo_lee()
     {
-        var ps = PowerShell51();
-        if (ps is null) return;
+        var ps = PowerShell51()!;
         ContrasenaEam.Guardar(Dat, Inventada);
         // Get-SavedEAMPassword del ps1; se compara dentro de PowerShell para no imprimir el valor.
         var salida = EjecutarPs(ps,
