@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Runtime.InteropServices;
+using YokaiRadio.Logica;
 
 namespace YokaiRadio.Servicios;
 
@@ -41,14 +42,23 @@ public sealed class Instalacion
         return new InstalacionActual(true, version, ruta);
     }
 
-    /// <summary>Equivale a Test-SRSClientRunning.</summary>
-    public static bool ClienteAbierto()
+    /// <summary>Equivale a Test-SRSClientRunning, pero dice también cómo está cada SR-ClientRadio (PID, inicio, ventanas) y lo anota en el log.</summary>
+    public static IReadOnlyList<InfoCliente> ClientesAbiertos()
     {
         var procesos = Process.GetProcessesByName("SR-ClientRadio");
         try
         {
-            if (procesos.Length > 0) Registro.Aviso($"SR-ClientRadio ya está en ejecución (PID {procesos[0].Id})");
-            return procesos.Length > 0;
+            var lista = new List<InfoCliente>();
+            foreach (var p in procesos)
+            {
+                DateTime? inicio = null;
+                try { inicio = p.StartTime; } catch { /* proceso elevado o ya salido: sin hora */ }
+                var v = Ventanas.De(p.Id);
+                var info = new InfoCliente(p.Id, inicio, v.Total, v.Visibles, !v.Colgada, v.Principal);
+                Registro.Aviso($"SR-ClientRadio ya está en ejecución ({info.Describir()})");
+                lista.Add(info);
+            }
+            return lista;
         }
         finally
         {
@@ -57,10 +67,13 @@ public sealed class Instalacion
     }
 
     /// <summary>Equivale a Stop-SRSProcesses: cierra SR-ClientRadio y SRS-Server; false si alguno sigue vivo.</summary>
-    public static async Task<bool> CerrarProcesosAsync(CancellationToken ct)
+    public static Task<bool> CerrarProcesosAsync(CancellationToken ct) => CerrarProcesosAsync(ct, ProcesosSrs);
+
+    /// <summary>Cierra solo los procesos con esos nombres (sin .exe); false si alguno sigue vivo o no se pudo cerrar (acceso denegado...).</summary>
+    public static async Task<bool> CerrarProcesosAsync(CancellationToken ct, string[] nombres)
     {
         var todosCerrados = true;
-        foreach (var nombre in ProcesosSrs)
+        foreach (var nombre in nombres)
         {
             var corriendo = Process.GetProcessesByName(nombre);
             if (corriendo.Length == 0)

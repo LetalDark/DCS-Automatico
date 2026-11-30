@@ -1,0 +1,22 @@
+namespace YokaiRadio.Logica;
+
+/// <summary>
+/// Un SR-ClientRadio que ya está en ejecución cuando arranca el launcher.
+/// <paramref name="Ventana"/> = ventana visible a la que se puede traer al frente (0 = ninguna).
+/// </summary>
+public sealed record InfoCliente(int Pid, DateTime? Inicio, int VentanasTotales, int VentanasVisibles, bool Responde, long Ventana)
+{
+    /// <summary>
+    /// "No se ve": ninguna ventana visible (proceso retenido antes de arrancar, sin interfaz) o ventana colgada.
+    /// Una radio minimizada cuenta como visible (sigue en la barra de tareas).
+    /// </summary>
+    public bool NoSeVe => VentanasVisibles == 0 || !Responde;
+
+    /// <summary>Línea para launcher-log.txt: PID, hora de inicio y ventanas.</summary>
+    public string Describir()
+    {
+        var inicio = Inicio is { } i ? i.ToString("yyyy-MM-dd HH:mm:ss") : "desconocida";
+        return $"PID {Pid}, inicio {inicio}, {VentanasTotales} ventanas ({VentanasVisibles} visibles), "
+            + $"{(Responde ? "responde" : "no responde")} -> {(NoSeVe ? "no se ve" : "se ve")}";
+    }
+}

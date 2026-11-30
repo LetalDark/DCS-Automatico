@@ -158,13 +158,12 @@ public sealed class Flujo
         _ui.MarcarPaso(Paso.Radio, EstadoPaso.Pendiente);
         _ui.Progreso(null, null);
 
-        // Si SR-ClientRadio ya esta abierto no se hace nada (el ps1 espera 3 s y sale).
-        if (Instalacion.ClienteAbierto())
+        // Si SR-ClientRadio ya esta abierto: con ventana se trae al frente y se sale (el ps1 esperaba 3 s y salia);
+        // sin ventana visible se ofrece cerrarla (un proceso retenido antes de arrancar bloqueaba el launcher para siempre).
+        switch (await ControlClienteAbierto.Real(_ui).ResolverAsync(ct))
         {
-            _ui.MarcarPaso(Paso.ScRadio, EstadoPaso.Error, "ya está abierto");
-            _ui.Estado("SR-ClientRadio ya está abierto. Ciérralo antes de ejecutar el launcher. Esta ventana se cerrará ahora.");
-            await Task.Delay(3000, ct);
-            return true;
+            case DecisionCliente.Terminar: return true;
+            case DecisionCliente.Reintentar: return false;
         }
 
         _ui.MarcarPaso(Paso.ScRadio, EstadoPaso.Activo);
