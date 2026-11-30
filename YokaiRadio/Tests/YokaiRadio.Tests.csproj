@@ -19,8 +19,8 @@
   <ItemGroup>
     <!-- Solo la logica pura (sin WPF ni red) se prueba aqui: se compila enlazada -->
     <Compile Include="..\Logica\*.cs" LinkBase="Logica" />
-    <!-- También ConsultaFechas: no usa WPF ni la red (se le inyectan), solo archivos y Logica -->
-    <Compile Include="..\Servicios\ConsultaFechas.cs" LinkBase="Servicios" />
+    <!-- ActualizadorArchivos: la descarga se le inyecta, así que se prueba con un GitHub falso y una carpeta temporal -->
+    <Compile Include="..\Servicios\ActualizadorArchivos.cs" LinkBase="Servicios" />
     <!-- Conexion (1c): Conector recibe la interfaz y el arranque de procesos inyectados; ContrasenaEam usa DPAPI (de ahi net10.0-windows) -->
     <Compile Include="..\Servicios\Conector.cs" LinkBase="Servicios" />
     <Compile Include="..\Servicios\ContrasenaEam.cs" LinkBase="Servicios" />
