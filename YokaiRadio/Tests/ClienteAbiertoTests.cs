@@ -5,25 +5,34 @@ namespace YokaiRadio.Tests;
 
 public class ClienteAbiertoTests
 {
-    private static InfoCliente Visible(int pid = 100, long ventana = 777) => new(pid, new DateTime(2026, 11, 28, 22, 40, 5), 3, 2, true, ventana);
-    private static InfoCliente SinVentanas(int pid = 9672) => new(pid, new DateTime(2026, 11, 28, 22, 40, 5), 0, 0, true, 0);
+    private static readonly DateTime Hoy = new(2026, 11, 30, 12, 0, 0);
+    private static readonly TimeSpan DosDias = TimeSpan.FromDays(2);
 
-    /// <summary>El sistema, simulado: lista de radios, qué pasa al cerrarlas y si se puede traer una al frente.</summary>
+    private static InfoCliente Visible(int pid = 100, long ventana = 777) => new(pid, Hoy - DosDias, 3, 2, true, ventana);
+    /// <summary>Sin ventanas visibles; por defecto vieja (como la de webo, de hace dos días).</summary>
+    private static InfoCliente SinVentanas(int pid = 9672, TimeSpan? edad = null) => new(pid, Hoy - (edad ?? DosDias), 0, 0, true, 0);
+
+    /// <summary>El sistema, simulado: radios, mutex, reloj (cada espera lo adelanta) y qué pasa al cerrar o traer al frente.</summary>
     private sealed class Escenario
     {
         public List<InfoCliente> Radios = new();
+        public bool Mutex;
         public bool CierraBien = true;
         public bool AlFrentePuede = true;
         public bool AlFrenteLanza;
-        public int Cierres, Pausas;
+        public int Cierres, Esperas;
+        public DateTime Ahora = Hoy;
         public long? Traida;
+        public Action<int>? AlEsperar; // recibe cuántas esperas van (para que aparezca una ventana, salga el proceso...)
         public InterfazFalsa Ui = new();
 
         public ControlClienteAbierto Control() => new(Ui,
-            () => Radios,
+            () => Radios.ToList(),
+            () => Mutex,
             _ => { Cierres++; if (CierraBien) Radios.Clear(); return Task.FromResult(CierraBien); },
             v => { if (AlFrenteLanza) throw new InvalidOperationException("denegado"); Traida = v; return AlFrentePuede; },
-            _ => { Pausas++; return Task.CompletedTask; });
+            () => Ahora,
+            (t, _) => { Esperas++; Ahora += t; AlEsperar?.Invoke(Esperas); return Task.CompletedTask; });
     }
 
     [Fact]
@@ -31,11 +40,11 @@ public class ClienteAbiertoTests
 
     [Fact]
     public void NoSeVe_con_ventanas_ocultas_solo() =>
-        Assert.True(new InfoCliente(1, null, 1, 0, true, 0).NoSeVe); // p. ej. solo la ventana oculta del icono de bandeja
+        Assert.True(new InfoCliente(1, Hoy, 1, 0, true, 0).NoSeVe); // p. ej. solo la ventana oculta del icono de bandeja
 
     [Fact]
     public void NoSeVe_si_la_visible_esta_colgada() =>
-        Assert.True(new InfoCliente(1, null, 2, 1, false, 5).NoSeVe);
+        Assert.True(new InfoCliente(1, Hoy, 2, 1, false, 5).NoSeVe);
 
     [Fact]
     public void Se_ve_con_una_ventana_visible_que_responde() => Assert.False(Visible().NoSeVe);
@@ -43,7 +52,7 @@ public class ClienteAbiertoTests
     [Fact]
     public void Describir_lleva_pid_inicio_y_ventanas()
     {
-        var t = SinVentanas().Describir();
+        var t = new InfoCliente(9672, new DateTime(2026, 11, 28, 22, 40, 5), 0, 0, true, 0).Describir();
         Assert.Contains("PID 9672", t);
         Assert.Contains("2026-11-28 22:40:05", t);
         Assert.Contains("0 ventanas (0 visibles)", t);
@@ -62,7 +71,7 @@ public class ClienteAbiertoTests
         var e = new Escenario();
         Assert.Equal(DecisionCliente.Seguir, await e.Control().ResolverAsync(default));
         Assert.Empty(e.Ui.Avisos);
-        Assert.Equal(0, e.Pausas);
+        Assert.Equal(0, e.Esperas);
     }
 
     [Fact]
@@ -75,7 +84,7 @@ public class ClienteAbiertoTests
         Assert.Contains(ControlClienteAbierto.TextoAlFrente, e.Ui.Estados);
         Assert.Empty(e.Ui.Avisos);          // no se pregunta nada
         Assert.Equal(0, e.Cierres);          // y no se toca la radio
-        Assert.Equal(1, e.Pausas);
+        Assert.Equal(1, e.Esperas); // los 3 s para leer el aviso
         Assert.Contains((Paso.ScRadio, EstadoPaso.Omitido), e.Ui.Pasos);
     }
 
@@ -89,7 +98,7 @@ public class ClienteAbiertoTests
         Assert.DoesNotContain(ControlClienteAbierto.TextoAlFrente, e.Ui.Estados);
         Assert.Contains((Paso.ScRadio, EstadoPaso.Error), e.Ui.Pasos);
         Assert.Equal(0, e.Cierres);
-        Assert.Equal(1, e.Pausas);
+        Assert.Equal(1, e.Esperas); // los 3 s para leer el aviso
     }
 
     [Fact]
@@ -169,7 +178,7 @@ public class ClienteAbiertoTests
     public async Task Radio_colgada_cuenta_como_que_no_se_ve()
     {
         var e = new Escenario();
-        e.Radios.Add(new InfoCliente(7, null, 2, 1, false, 9));
+        e.Radios.Add(new InfoCliente(7, Hoy - DosDias, 2, 1, false, 9));
         e.Ui.Elecciones.Enqueue(0);
         Assert.Equal(DecisionCliente.Seguir, await e.Control().ResolverAsync(default));
         Assert.Null(e.Traida);
@@ -198,5 +207,115 @@ public class ClienteAbiertoTests
         Assert.Equal(DecisionCliente.Seguir, await e.Control().ResolverAsync(default));
         Assert.Single(e.Ui.Avisos);
         Assert.Equal(1, e.Cierres);
+    }
+
+    // ---- Radio que esta arrancando (1.0.2): nunca se ofrece cerrarla antes de la gracia ----
+
+    [Fact]
+    public void EsReciente_es_menor_que_la_gracia_y_sin_hora_cuenta_como_reciente()
+    {
+        var g = ControlClienteAbierto.Gracia;
+        Assert.Equal(TimeSpan.FromSeconds(90), g);
+        Assert.True(new InfoCliente(1, Hoy - TimeSpan.FromSeconds(89), 0, 0, true, 0).EsReciente(Hoy, g));
+        Assert.False(new InfoCliente(1, Hoy - TimeSpan.FromSeconds(90), 0, 0, true, 0).EsReciente(Hoy, g));
+        Assert.False(new InfoCliente(1, Hoy - DosDias, 0, 0, true, 0).EsReciente(Hoy, g));
+        Assert.True(new InfoCliente(1, null, 0, 0, true, 0).EsReciente(Hoy, g));
+    }
+
+    [Fact]
+    public async Task Radio_que_arranca_con_mutex_y_sin_ventana_espera_sin_ofrecer_cerrarla_y_la_trae_al_frente_cuando_sale()
+    {
+        var e = new Escenario { Mutex = true };
+        e.Radios.Add(SinVentanas(5, TimeSpan.FromSeconds(8)));
+        e.AlEsperar = n => { if (n == 20) { e.Radios.Clear(); e.Radios.Add(Visible(5, ventana: 321)); } };
+        Assert.Equal(DecisionCliente.Terminar, await e.Control().ResolverAsync(default));
+        Assert.Contains(ControlClienteAbierto.TextoAbriendose, e.Ui.Estados);
+        Assert.Contains(ControlClienteAbierto.TextoAlFrente, e.Ui.Estados);
+        Assert.Equal(321, e.Traida);
+        Assert.Empty(e.Ui.Avisos);  // ni pregunta ni [Cerrarla y seguir]
+        Assert.Equal(0, e.Cierres);
+        Assert.Equal(21, e.Esperas); // 20 sondeos + los 3 s de leer el aviso
+    }
+
+    [Fact]
+    public async Task Radio_que_arranca_y_acaba_saliendo_deja_seguir_el_arranque()
+    {
+        var e = new Escenario { Mutex = true };
+        e.Radios.Add(SinVentanas(5, TimeSpan.FromSeconds(8)));
+        e.AlEsperar = n => { if (n == 10) e.Radios.Clear(); }; // la oculta no llego a conectar y salio sola
+        Assert.Equal(DecisionCliente.Seguir, await e.Control().ResolverAsync(default));
+        Assert.Empty(e.Ui.Avisos);
+        Assert.Equal(0, e.Cierres);
+        Assert.Equal((Paso.ScRadio, EstadoPaso.Pendiente), e.Ui.Pasos[^1]);
+    }
+
+    [Fact]
+    public async Task Sin_mutex_pero_de_menos_de_90_s_tampoco_se_trata_como_fantasma()
+    {
+        var e = new Escenario { Mutex = false };
+        e.Radios.Add(SinVentanas(5, TimeSpan.FromSeconds(10)));
+        e.AlEsperar = n => { if (n == 6) e.Radios[0] = Visible(5, ventana: 9); };
+        Assert.Equal(DecisionCliente.Terminar, await e.Control().ResolverAsync(default));
+        Assert.Empty(e.Ui.Avisos);
+        Assert.Equal(0, e.Cierres);
+        Assert.Equal(9, e.Traida);
+    }
+
+    [Fact]
+    public async Task Si_la_que_arranca_sigue_sin_ventana_pasados_los_90_s_se_ofrece_cerrarla()
+    {
+        var e = new Escenario { Mutex = true };
+        e.Radios.Add(SinVentanas(5, TimeSpan.FromSeconds(10))); // cumple 90 s a los 80 s de espera
+        e.Ui.Elecciones.Enqueue(1); // Salir
+        await e.Control().ResolverAsync(default);
+        var aviso = Assert.Single(e.Ui.Avisos);
+        Assert.Equal(ControlClienteAbierto.TextoNoSeVe, aviso.Texto);
+        Assert.Equal(160, e.Esperas);   // 80 s a 0,5 s
+        Assert.Equal(0, e.Cierres);
+    }
+
+    [Fact]
+    public async Task Con_mutex_y_vieja_se_ofrece_cerrarla_sin_esperar()
+    {
+        var e = new Escenario { Mutex = true };
+        e.Radios.Add(SinVentanas(5, TimeSpan.FromSeconds(90))); // justo en el limite: ya no es reciente
+        e.Ui.Elecciones.Enqueue(0);
+        Assert.Equal(DecisionCliente.Seguir, await e.Control().ResolverAsync(default));
+        Assert.Equal(0, e.Esperas);
+        Assert.Equal(1, e.Cierres);
+    }
+
+    [Fact]
+    public async Task Sin_hora_de_inicio_la_espera_se_acota_a_la_gracia()
+    {
+        var e = new Escenario();
+        e.Radios.Add(new InfoCliente(5, null, 0, 0, true, 0));
+        e.Ui.Elecciones.Enqueue(1);
+        await e.Control().ResolverAsync(default);
+        Assert.Single(e.Ui.Avisos);
+        Assert.Equal(180, e.Esperas); // 90 s a 0,5 s
+    }
+
+    [Fact]
+    public async Task Una_reciente_sin_ventana_junto_a_una_que_se_ve_no_hace_esperar()
+    {
+        var e = new Escenario();
+        e.Radios.Add(SinVentanas(1, TimeSpan.FromSeconds(5)));
+        e.Radios.Add(Visible(2, ventana: 66));
+        Assert.Equal(DecisionCliente.Terminar, await e.Control().ResolverAsync(default));
+        Assert.Equal(66, e.Traida);
+        Assert.Equal(1, e.Esperas); // solo los 3 s de leer el aviso
+    }
+
+    [Fact]
+    public async Task Radio_que_se_abre_mientras_se_espera_y_no_se_puede_traer_al_frente_dice_que_la_busque_sin_pedir_cerrarla()
+    {
+        var e = new Escenario { Mutex = true, AlFrentePuede = false };
+        e.Radios.Add(SinVentanas(5, TimeSpan.FromSeconds(8)));
+        e.AlEsperar = n => { if (n == 4) e.Radios[0] = Visible(5, ventana: 9); };
+        Assert.Equal(DecisionCliente.Terminar, await e.Control().ResolverAsync(default));
+        Assert.Contains(ControlClienteAbierto.TextoAbiertaBuscala, e.Ui.Estados);
+        Assert.DoesNotContain(ControlClienteAbierto.TextoYaAbierta, e.Ui.Estados);
+        Assert.Equal(0, e.Cierres);
     }
 }

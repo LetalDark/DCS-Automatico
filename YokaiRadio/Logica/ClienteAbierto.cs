@@ -12,6 +12,12 @@ public sealed record InfoCliente(int Pid, DateTime? Inicio, int VentanasTotales,
     /// </summary>
     public bool NoSeVe => VentanasVisibles == 0 || !Responde;
 
+    /// <summary>
+    /// Red de seguridad: un proceso de menos de <paramref name="gracia"/> puede estar arrancando (una radio lanzada oculta no tiene
+    /// ventanas hasta conectar), así que nunca se trata como retenido. Sin hora de inicio se cuenta como reciente (el que llama acota la espera).
+    /// </summary>
+    public bool EsReciente(DateTime ahora, TimeSpan gracia) => Inicio is not { } i || ahora - i < gracia;
+
     /// <summary>Línea para launcher-log.txt: PID, hora de inicio y ventanas.</summary>
     public string Describir()
     {

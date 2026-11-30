@@ -11,6 +11,7 @@ public sealed record InstalacionActual(bool Instalada, string? Version, string? 
 /// <summary>Instalacion de SC-Radio en AppData (sin admin): rutas, version instalada, procesos, extraer, desbloquear, limpiar.</summary>
 public sealed class Instalacion
 {
+    public const string NombreMutexRadio = "DCS-SimpleRadioStandalone";
     private static readonly string[] ProcesosSrs = { "SR-ClientRadio", "SRS-Server" };
     private static readonly string[] CarpetasServer = { "Server", "ServerCommandLine-Linux", "ServerCommandLine-Windows" };
 
@@ -42,7 +43,7 @@ public sealed class Instalacion
         return new InstalacionActual(true, version, ruta);
     }
 
-    /// <summary>Equivale a Test-SRSClientRunning, pero dice también cómo está cada SR-ClientRadio (PID, inicio, ventanas) y lo anota en el log.</summary>
+    /// <summary>Equivale a Test-SRSClientRunning, pero dice también cómo está cada SR-ClientRadio (PID, inicio, ventanas). No escribe en el log (se llama varias veces seguidas).</summary>
     public static IReadOnlyList<InfoCliente> ClientesAbiertos()
     {
         var procesos = Process.GetProcessesByName("SR-ClientRadio");
@@ -55,7 +56,6 @@ public sealed class Instalacion
                 try { inicio = p.StartTime; } catch { /* proceso elevado o ya salido: sin hora */ }
                 var v = Ventanas.De(p.Id);
                 var info = new InfoCliente(p.Id, inicio, v.Total, v.Visibles, !v.Colgada, v.Principal);
-                Registro.Aviso($"SR-ClientRadio ya está en ejecución ({info.Describir()})");
                 lista.Add(info);
             }
             return lista;
@@ -63,6 +63,30 @@ public sealed class Instalacion
         finally
         {
             foreach (var p in procesos) p.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Mutex de instancia única del cliente (App.xaml.cs del fork: <c>new Mutex(true, "DCS-SimpleRadioStandalone")</c>, en el constructor de App,
+    /// antes de conectar y también con <c>-ocultoHastaConectar</c>). Una radio retenida antes de arrancar no lo ha creado. Solo se abre para mirar, no se toma.
+    /// No dice de qué proceso es. Si existe pero no se puede abrir (radio elevada), cuenta como que existe.
+    /// </summary>
+    public static bool HayMutexRadio()
+    {
+        try
+        {
+            if (!Mutex.TryOpenExisting(NombreMutexRadio, out var m)) return false;
+            m.Dispose();
+            return true;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Registro.Aviso($"No se pudo mirar el mutex de SC-Radio: {ex.Message}");
+            return false;
         }
     }
 
