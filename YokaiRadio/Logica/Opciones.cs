@@ -1,6 +1,6 @@
 namespace YokaiRadio.Logica;
 
-/// <summary>Argumentos de linea de comandos: las tres opciones de hoy del ps1 y dos solo para pruebas.</summary>
+/// <summary>Argumentos de linea de comandos: las tres opciones de hoy del ps1 y tres solo para pruebas.</summary>
 public sealed class Opciones
 {
     /// <summary>Forzar descargar y reinstalar SC-Radio aunque ya este al dia.</summary>
@@ -13,6 +13,14 @@ public sealed class Opciones
     public string? Raiz { get; private set; }
     /// <summary>Solo pruebas: repo de GitHub "dueno/nombre" que sustituye al del fork.</summary>
     public string? Repo { get; private set; }
+    /// <summary>
+    /// Solo pruebas (<c>--fuenteLauncher</c>): de donde sale la ultima version del launcher. Una carpeta (con
+    /// YokaiRadio.exe, YokaiRadio.exe.sha256 y opcionalmente version.txt) o la URL base de un repo estilo
+    /// https://github.com/dueno/nombre. Sin valor: las releases de LetalDark/DCS-Automatico.
+    /// </summary>
+    public string? FuenteLauncher { get; private set; }
+    /// <summary>Los argumentos tal como llegaron, para relanzar el exe actualizado con los mismos.</summary>
+    public IReadOnlyList<string> ArgumentosOriginales { get; private set; } = Array.Empty<string>();
     public List<string> Desconocidos { get; } = new();
 
     /// <summary>Acepta -X, --X y /X (sin distinguir mayusculas); --raiz y --repo con valor separado o con '='.</summary>
@@ -20,6 +28,7 @@ public sealed class Opciones
     {
         var o = new Opciones();
         var lista = args.ToList();
+        o.ArgumentosOriginales = lista.ToArray();
         for (var i = 0; i < lista.Count; i++)
         {
             var a = lista[i];
@@ -40,6 +49,10 @@ public sealed class Opciones
                 case "repo":
                     if (valor is null && i + 1 < lista.Count) valor = lista[++i];
                     o.Repo = string.IsNullOrWhiteSpace(valor) ? null : valor;
+                    break;
+                case "fuentelauncher":
+                    if (valor is null && i + 1 < lista.Count) valor = lista[++i];
+                    o.FuenteLauncher = string.IsNullOrWhiteSpace(valor) ? null : valor;
                     break;
                 default: o.Desconocidos.Add(a); break;
             }

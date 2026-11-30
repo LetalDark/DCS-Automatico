@@ -27,14 +27,17 @@ public static class Red
     }
 
     /// <summary>Sigue la redireccion de releases/latest y saca la version de la URL final. Maximo 30 s, como el ps1.</summary>
-    public static async Task<UltimaVersion> ObtenerUltimaAsync(string repo, CancellationToken ct)
+    public static Task<UltimaVersion> ObtenerUltimaAsync(string repo, CancellationToken ct) =>
+        ObtenerUltimaDeUrlAsync(Versiones.UrlUltima(repo), 30, ct);
+
+    /// <summary>Lo mismo con la URL de "latest" ya compuesta y su propio limite en segundos (el launcher usa 10, para no retrasar el arranque sin red).</summary>
+    public static async Task<UltimaVersion> ObtenerUltimaDeUrlAsync(string url, int segundosLimite, CancellationToken ct)
     {
-        var url = Versiones.UrlUltima(repo);
         Registro.Info($"Consultando {url}");
         try
         {
             using var limite = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            limite.CancelAfter(TimeSpan.FromSeconds(30));
+            limite.CancelAfter(TimeSpan.FromSeconds(segundosLimite));
             using var respuesta = await Http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, limite.Token).ConfigureAwait(false);
             respuesta.EnsureSuccessStatusCode();
             var final = respuesta.RequestMessage?.RequestUri;

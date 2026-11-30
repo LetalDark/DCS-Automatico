@@ -1,0 +1,85 @@
+name: Launcher Release
+
+# Compila YokaiRadio.exe (el launcher) y lo publica como release de este repo.
+# Se lanza al subir un tag con la forma launcher-vX.Y.Z, por ejemplo launcher-v1.0.1, desde un commit que ya este en main.
+# La version del exe sale de <Version> en YokaiRadio/YokaiRadio.csproj: tiene que ser la misma que la del tag
+# (el workflow lo comprueba en el .exe ya publicado y, si no coincide, no crea la release).
+# Los launchers instalados se actualizan solos: leen releases/latest y bajan YokaiRadio.exe y YokaiRadio.exe.sha256.
+# Sin firma digital. Todas las releases de este repo con tag launcher-v... son del launcher; "latest" es la ultima
+# release no marcada como pre-release, asi que cualquier otra release publicada despues dejaria de verse como launcher.
+
+on:
+  push:
+    tags:
+      - 'launcher-v[0-9]+.[0-9]+.[0-9]+'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build and release
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Check tag
+        shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          if ($env:TAG -notmatch '^launcher-v(\d+\.\d+\.\d+)$') { throw "El tag '$($env:TAG)' no tiene la forma launcher-vX.Y.Z" }
+          # Solo se publica codigo que ya esta en main (y paso por su PR).
+          git merge-base --is-ancestor $env:GITHUB_SHA origin/main
+          if ($LASTEXITCODE -ne 0) { throw "El commit del tag no esta en main" }
+          Add-Content -Path $env:GITHUB_ENV -Value "VERSION=$($env:TAG -replace '^launcher-v', '')"
+          Add-Content -Path $env:GITHUB_ENV -Value "OUT=$env:RUNNER_TEMP\out"
+          # bin/obj/publish de YokaiRadio/Directory.Build.props, fuera del checkout.
+          Add-Content -Path $env:GITHUB_ENV -Value "SCRADIO_TEMP=$env:RUNNER_TEMP\scradio"
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Test
+        shell: pwsh
+        run: |
+          dotnet test YokaiRadio/Tests/YokaiRadio.Tests.csproj -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Publish
+        shell: pwsh
+        run: |
+          dotnet publish YokaiRadio/YokaiRadio.csproj -c Release -o $env:OUT
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Check version and write hash
+        shell: pwsh
+        run: |
+          $exe = Join-Path $env:OUT 'YokaiRadio.exe'
+          if (-not (Test-Path $exe)) { throw "No se ha generado $exe" }
+          $exeVersion = (Get-Item $exe).VersionInfo.ProductVersion
+          if ($exeVersion -ne $env:VERSION) {
+            throw "YokaiRadio.exe dice '$exeVersion' y el tag es launcher-v$($env:VERSION): sube <Version> en YokaiRadio.csproj (por PR a main) y vuelve a etiquetar"
+          }
+          $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content -Path (Join-Path $env:OUT 'YokaiRadio.exe.sha256') -Value "$hash  YokaiRadio.exe" -Encoding ascii
+          "{0} {1}: {2:N0} bytes, sha256 {3}" -f 'YokaiRadio.exe', $exeVersion, (Get-Item $exe).Length, $hash
+          Get-ChildItem $env:OUT | Format-Table Name, Length
+
+      - name: Create release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create $env:TAG `
+            (Join-Path $env:OUT 'YokaiRadio.exe') `
+            (Join-Path $env:OUT 'YokaiRadio.exe.sha256') `
+            --verify-tag `
+            --title "Yokai Radio launcher $($env:VERSION)" `
+            --notes "YokaiRadio.exe $($env:VERSION): el launcher del grupo. Los launchers instalados se actualizan solos. Sin firma digital (el archivo .sha256 sirve para comprobar que la descarga llego entera)." `
+            --latest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

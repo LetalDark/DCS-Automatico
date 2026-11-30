@@ -1,4 +1,5 @@
 using System.IO;
+using System.Reflection;
 using YokaiRadio.Logica;
 
 namespace YokaiRadio.Servicios;
@@ -8,6 +9,7 @@ namespace YokaiRadio.Servicios;
 /// abierto -> sale, versión instalada, última, decidir, descargar, cerrar procesos, extraer, borrar Server, desbloquear, borrar ZIP.
 /// Entrega 1b: radios y frecuencias (<see cref="ActualizadorArchivos"/>).
 /// Entrega 1c: contraseña EAM, abrir SC-Radio y conectar (<see cref="Conector"/>).
+/// Entrega 2: antes de todo, el paso "Launcher" (<see cref="AutoActualizador"/>): si hay una release mayor, el exe se sustituye y se relanza.
 /// Entrega 1d: con SC-Radio >= sc.4, nombre y contraseña solo si faltan y, con contraseña incorrecta, repregunta sin que la radio se vea.
 /// </summary>
 public sealed class Flujo
@@ -36,6 +38,16 @@ public sealed class Flujo
         Registro.Info($"Opciones: Reinstalar={_opciones.Reinstalar} SinAutoConexion={_opciones.SinAutoConexion} CambiarContrasenaEAM={_opciones.CambiarContrasenaEAM}");
         foreach (var d in _opciones.Desconocidos) Registro.Aviso($"Argumento desconocido (se ignora): {d}");
 
+        // Launcher: una sola vez por arranque (un Reintentar no vuelve a comprobarlo).
+        _ui.MarcarPaso(Paso.ScRadio, EstadoPaso.Pendiente);
+        _ui.MarcarPaso(Paso.Archivos, EstadoPaso.Pendiente);
+        _ui.MarcarPaso(Paso.Radio, EstadoPaso.Pendiente);
+        if (await ActualizarLauncherAsync(ct))
+        {
+            Registro.Info("=== FIN (relanzado con la versión nueva) ===");
+            return;
+        }
+
         while (true)
         {
             var terminar = await IntentoAsync(ct);
@@ -44,10 +56,68 @@ public sealed class Flujo
         Registro.Info("=== FIN ===");
     }
 
+    /// <summary>
+    /// Paso "Launcher". True = el exe se ha sustituido y relanzado: este proceso debe salir sin hacer nada mas.
+    /// Cualquier otro resultado (al dia, sin red, fallo) deja seguir con la version actual.
+    /// </summary>
+    private async Task<bool> ActualizarLauncherAsync(CancellationToken ct)
+    {
+        var exe = Environment.ProcessPath;
+        var actual = Assembly.GetExecutingAssembly().GetName().Version ?? new Version(0, 0, 0);
+        var actual3 = new Version(actual.Major, actual.Minor, Math.Max(actual.Build, 0));
+        if (!ActualizacionLauncher.EsExeActualizable(exe))
+        {
+            Registro.Info($"Launcher: no se comprueba (el proceso es {exe ?? "?"}, no {ActualizacionLauncher.NombreExe})");
+            _ui.MarcarPaso(Paso.Launcher, EstadoPaso.Omitido, "no aplica");
+            return false;
+        }
+
+        var fuente = FuenteGitHub.Crear(_opciones.FuenteLauncher);
+        Registro.Info($"Launcher {actual3}: fuente {fuente.Descripcion}");
+        var actualizador = new AutoActualizador(exe!, actual3, fuente, _opciones.ArgumentosOriginales);
+
+        _ui.MarcarPaso(Paso.Launcher, EstadoPaso.Activo);
+        _ui.Estado("Comprobando el launcher...");
+        _ui.Progreso(null, null);
+        await actualizador.LimpiarViejoAsync(ct);
+
+        var progreso = new Progress<(long Hecho, long? Total, double Velocidad)>(p =>
+            _ui.Progreso(p.Total is > 0 ? (double)p.Hecho / p.Total.Value : null, Formato.Progreso(p.Hecho, p.Total, p.Velocidad)));
+        // Entre renombrar el exe y arrancar el nuevo no se puede cerrar la ventana a medias.
+        _ui.BloquearCierre(true);
+        ResultadoLauncher r;
+        try
+        {
+            r = await actualizador.ActualizarAsync(texto => _ui.Estado(texto), progreso, ct);
+        }
+        finally
+        {
+            _ui.BloquearCierre(false);
+        }
+        _ui.Progreso(0, null);
+
+        switch (r.Estado)
+        {
+            case EstadoLauncher.Relanzado:
+                _ui.MarcarPaso(Paso.Launcher, EstadoPaso.Hecho, $"actualizado a {r.VersionNueva}");
+                _ui.Ocultar(); // la ventana del exe nuevo ya esta arrancando
+                return true;
+            case EstadoLauncher.Fallo:
+                _ui.MarcarPaso(Paso.Launcher, EstadoPaso.Error, "no se pudo actualizar");
+                break;
+            case EstadoLauncher.SinComprobar:
+                _ui.MarcarPaso(Paso.Launcher, EstadoPaso.Omitido, "sin comprobar");
+                break;
+            default:
+                _ui.MarcarPaso(Paso.Launcher, EstadoPaso.Hecho, actual3.ToString());
+                break;
+        }
+        return false;
+    }
+
     /// <summary>Un recorrido completo. True = terminar; false = el usuario pidio Reintentar.</summary>
     private async Task<bool> IntentoAsync(CancellationToken ct)
     {
-        _ui.MarcarPaso(Paso.Launcher, EstadoPaso.Omitido, "autoactualización en la entrega 2");
         _ui.MarcarPaso(Paso.ScRadio, EstadoPaso.Pendiente);
         _ui.MarcarPaso(Paso.Archivos, EstadoPaso.Pendiente);
         _ui.MarcarPaso(Paso.Radio, EstadoPaso.Pendiente);

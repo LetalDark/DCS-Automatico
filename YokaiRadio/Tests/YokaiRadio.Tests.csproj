@@ -27,6 +27,11 @@
     <Compile Include="..\Servicios\IInterfaz.cs" LinkBase="Servicios" />
     <Compile Include="..\Servicios\Proceso.cs" LinkBase="Servicios" />
     <Compile Include="..\Servicios\Registro.cs" LinkBase="Servicios" />
+    <!-- Autoactualizacion (entrega 2): AutoActualizador y FuenteCarpeta se prueban con archivos reales en una carpeta temporal; Red solo aporta los records -->
+    <Compile Include="..\Servicios\AutoActualizador.cs" LinkBase="Servicios" />
+    <Compile Include="..\Servicios\FuentesLauncher.cs" LinkBase="Servicios" />
+    <Compile Include="..\Servicios\Red.cs" LinkBase="Servicios" />
+    <Compile Include="..\Servicios\FuenteGitHub.cs" LinkBase="Servicios" />
     <Using Include="Xunit" />
     <Using Include="System.IO" />
   </ItemGroup>
