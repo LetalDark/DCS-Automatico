@@ -42,7 +42,7 @@ Ingenieros-20|301.20
 Combate-21|300.21
 Ingenieros-21|301.21
 Combate-22|300.22
-Ingeniero22|301.22
+Ingenieros-22|301.22
 Combate-23|300.23
 Ingenieros-23|301.23
 Combate-24|300.24

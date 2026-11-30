@@ -26,7 +26,7 @@
     "freq": 101000000.0,
     "modulation": 1,
     "name": "Global",
-    "secFreq": 101243000.0,
+    "secFreq": 0,
     "volume": 1.0,
     "freqMode": 1,
     "volMode": 1,
