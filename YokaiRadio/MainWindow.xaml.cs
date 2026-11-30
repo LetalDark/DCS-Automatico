@@ -99,6 +99,7 @@ public partial class MainWindow : Window, IInterfaz
     {
         TextoEstado.Foreground = (Brush)FindResource("Texto");
         TextoEstado.Text = texto;
+        EnlaceDetalles.Visibility = Visibility.Collapsed;
         Registro.Info($"Estado: {texto}");
     }
 
@@ -121,12 +122,14 @@ public partial class MainWindow : Window, IInterfaz
         Progreso(0, null); // esperando al usuario: la barra no corre
         TextoEstado.Foreground = esError ? (Brush)FindResource("Acento") : (Brush)FindResource("Texto");
         TextoEstado.Text = texto;
+        EnlaceDetalles.Visibility = esError ? Visibility.Visible : Visibility.Collapsed; // solo con un error o aviso final
         Registro.Info($"Pregunta/aviso: {texto.Replace('\n', ' ')} [{string.Join(" / ", botones)}]");
 
         var tcs = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
         PonerBotones(botones, indice =>
         {
             Registro.Info($"Elegido: {botones[indice]}");
+            EnlaceDetalles.Visibility = Visibility.Collapsed;
             tcs.TrySetResult(indice);
         });
         return tcs.Task;
@@ -140,6 +143,7 @@ public partial class MainWindow : Window, IInterfaz
         Progreso(0, null);
         TextoEstado.Foreground = (Brush)FindResource("Texto");
         TextoEstado.Text = texto;
+        EnlaceDetalles.Visibility = Visibility.Collapsed;
         Registro.Info("Pregunta: contraseña EAM [Guardar / Ahora no]");
 
         var tcs = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -243,7 +247,7 @@ public partial class MainWindow : Window, IInterfaz
 
     private void Cerrar_Click(object sender, RoutedEventArgs e) => Close();
 
-    private void Detalles_Click(object sender, MouseButtonEventArgs e)
+    private void Detalles_Click(object sender, RoutedEventArgs e)
     {
         var ruta = Registro.Ruta;
         if (ruta is null || !File.Exists(ruta)) return;

@@ -61,9 +61,8 @@
                 </Border>
                 <Grid Margin="0,6,0,0">
                     <TextBlock x:Name="TextoDetalle" FontSize="11" Foreground="{StaticResource TextoSuave}"/>
-                    <TextBlock x:Name="EnlaceDetalles" Text="Detalles" FontSize="11" HorizontalAlignment="Right"
-                               Foreground="{StaticResource TextoSuave}" TextDecorations="Underline" Cursor="Hand"
-                               MouseLeftButtonUp="Detalles_Click"/>
+                    <Button x:Name="EnlaceDetalles" Content="Detalles" Style="{StaticResource Enlace}" HorizontalAlignment="Right"
+                            Visibility="Collapsed" AutomationProperties.Name="Detalles" Click="Detalles_Click"/>
                 </Grid>
             </StackPanel>
         </Grid>
