@@ -33,7 +33,7 @@
                 <Grid Margin="0,0,0,3"><Grid.ColumnDefinitions><ColumnDefinition Width="24"/><ColumnDefinition Width="150"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                     <TextBlock x:Name="Icono1" FontSize="13"/><TextBlock Grid.Column="1" Text="SC-Radio" FontSize="13"/><TextBlock x:Name="Nota1" Grid.Column="2" FontSize="12" Foreground="{StaticResource TextoSuave}"/></Grid>
                 <Grid Margin="0,0,0,3"><Grid.ColumnDefinitions><ColumnDefinition Width="24"/><ColumnDefinition Width="150"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                    <TextBlock x:Name="Icono2" FontSize="13"/><TextBlock Grid.Column="1" Text="Archivos del grupo" FontSize="13"/><TextBlock x:Name="Nota2" Grid.Column="2" FontSize="12" Foreground="{StaticResource TextoSuave}"/></Grid>
+                    <TextBlock x:Name="Icono2" FontSize="13"/><TextBlock Grid.Column="1" Text="Radios y frecuencias" FontSize="13"/><TextBlock x:Name="Nota2" Grid.Column="2" FontSize="12" Foreground="{StaticResource TextoSuave}"/></Grid>
                 <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="24"/><ColumnDefinition Width="150"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                     <TextBlock x:Name="Icono3" FontSize="13"/><TextBlock Grid.Column="1" Text="Abrir radio y conectar" FontSize="13"/><TextBlock x:Name="Nota3" Grid.Column="2" FontSize="12" Foreground="{StaticResource TextoSuave}"/></Grid>
             </StackPanel>

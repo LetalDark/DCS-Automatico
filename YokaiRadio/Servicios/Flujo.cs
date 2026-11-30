@@ -27,7 +27,7 @@ public interface IInterfaz
 public sealed class Flujo
 {
     public const string RepoPorDefecto = "LetalDark/DCS-SimpleRadioStandalone";
-    public const string TextoPendiente = "Pendiente: archivos del grupo y conexion (entregas 1b/1c)";
+    public const string TextoPendiente = "Pendiente: radios y frecuencias y conexion (entregas 1b/1c)";
 
     private readonly IInterfaz _ui;
     private readonly Opciones _opciones;
