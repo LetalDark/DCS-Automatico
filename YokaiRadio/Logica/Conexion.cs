@@ -192,6 +192,10 @@ public static class Conexion
         OtraInstancia,
         SinContrasena,
         SinFavorito,
+        /// <summary>"no disponible (baneado del servidor)": la IP o el usuario está baneado. No tiene sentido reintentar.</summary>
+        Baneado,
+        /// <summary>"no disponible (expulsado del servidor)": un administrador lo ha expulsado. No tiene sentido reintentar.</summary>
+        Expulsado,
         /// <summary>Otro "no disponible (...)" que este launcher no conoce.</summary>
         NoDisponible,
         Desconocido,
@@ -210,6 +214,9 @@ public static class Conexion
         if (Empieza("sin contrasena")) return ResultadoEam.SinContrasena;
         if (Empieza("no disponible"))
         {
+            // Líneas del fork desde el aviso de expulsión/baneo; con paréntesis exacto, el resto de "no disponible" sigue igual.
+            if (Contiene("(baneado del servidor)")) return ResultadoEam.Baneado;
+            if (Contiene("(expulsado del servidor)")) return ResultadoEam.Expulsado;
             if (Contiene("direccion no valida")) return ResultadoEam.DireccionNoValida;
             if (Contiene("servidor inaccesible")) return ResultadoEam.ServidorInaccesible;
             if (Contiene("desactivado")) return ResultadoEam.EamDesactivado;

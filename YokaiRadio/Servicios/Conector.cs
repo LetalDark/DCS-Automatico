@@ -170,6 +170,9 @@ public sealed class Conector
 
     private const string NoConecta = "No se pudo conectar al servidor de radio Yokai";
     public const string AvisoContrasenaIncorrecta = "Contraseña incorrecta";
+    /// <summary>Avisos del fork con aviso de expulsión/baneo: título y, en el baneo, una línea. Cortos y llanos (regla de textos de Albert).</summary>
+    public const string TextoBaneado = "Estás baneado de este servidor\nHabla con un administrador.";
+    public const string TextoExpulsado = "Te han expulsado del servidor";
     private static readonly TimeSpan EsperaSalida = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan MargenRelanzar = TimeSpan.FromSeconds(1.2);
 
@@ -340,8 +343,17 @@ public sealed class Conector
 
             string mensaje;
             var abrirSinConectar = false; // el fallo se arregla dentro de SC-Radio: se ofrece abrirla (visible, sin conectar)
+            var sinReintento = false;     // baneado o expulsado: reintentar no sirve y abrir la radio sin conectar tampoco
             switch (resultado)
             {
+                case Conexion.ResultadoEam.Baneado:
+                    mensaje = TextoBaneado;
+                    sinReintento = true;
+                    break;
+                case Conexion.ResultadoEam.Expulsado:
+                    mensaje = TextoExpulsado;
+                    sinReintento = true;
+                    break;
                 case Conexion.ResultadoEam.ContrasenaIncorrecta:
                     mensaje = "La contraseña guardada en el servidor favorito de SC-Radio no es correcta.\n"
                         + "Cámbiala en Ajustes > Servidores, dentro de SC-Radio.";
@@ -381,6 +393,12 @@ public sealed class Conector
 
             _ui.MarcarPaso(Paso.Radio, EstadoPaso.Error);
             _ui.Mostrar();
+            if (sinReintento)
+            {
+                _ui.OcultarAjustes(); // cambiar nombre o contraseña no arregla un baneo: el enlace no sirve aquí
+                await _ui.ElegirAsync(mensaje, true, "Salir");
+                return Terminar(false, null, usuarioSalio: true);
+            }
             if (abrirSinConectar)
             {
                 if (await PreguntarAsync(mensaje, "Abrir SC-Radio", "Salir") != 0) return Terminar(false, null, usuarioSalio: true);

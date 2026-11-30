@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Runtime.InteropServices;
+using YokaiRadio.Logica;
 
 namespace YokaiRadio.Servicios;
 
@@ -10,6 +11,7 @@ public sealed record InstalacionActual(bool Instalada, string? Version, string? 
 /// <summary>Instalacion de SC-Radio en AppData (sin admin): rutas, version instalada, procesos, extraer, desbloquear, limpiar.</summary>
 public sealed class Instalacion
 {
+    public const string NombreMutexRadio = "DCS-SimpleRadioStandalone";
     private static readonly string[] ProcesosSrs = { "SR-ClientRadio", "SRS-Server" };
     private static readonly string[] CarpetasServer = { "Server", "ServerCommandLine-Linux", "ServerCommandLine-Windows" };
 
@@ -41,14 +43,22 @@ public sealed class Instalacion
         return new InstalacionActual(true, version, ruta);
     }
 
-    /// <summary>Equivale a Test-SRSClientRunning.</summary>
-    public static bool ClienteAbierto()
+    /// <summary>Equivale a Test-SRSClientRunning, pero dice también cómo está cada SR-ClientRadio (PID, inicio, ventanas). No escribe en el log (se llama varias veces seguidas).</summary>
+    public static IReadOnlyList<InfoCliente> ClientesAbiertos()
     {
         var procesos = Process.GetProcessesByName("SR-ClientRadio");
         try
         {
-            if (procesos.Length > 0) Registro.Aviso($"SR-ClientRadio ya está en ejecución (PID {procesos[0].Id})");
-            return procesos.Length > 0;
+            var lista = new List<InfoCliente>();
+            foreach (var p in procesos)
+            {
+                DateTime? inicio = null;
+                try { inicio = p.StartTime; } catch { /* proceso elevado o ya salido: sin hora */ }
+                var v = Ventanas.De(p.Id);
+                var info = new InfoCliente(p.Id, inicio, v.Total, v.Visibles, !v.Colgada, v.Principal);
+                lista.Add(info);
+            }
+            return lista;
         }
         finally
         {
@@ -56,11 +66,38 @@ public sealed class Instalacion
         }
     }
 
+    /// <summary>
+    /// Mutex de instancia única del cliente (App.xaml.cs del fork: <c>new Mutex(true, "DCS-SimpleRadioStandalone")</c>, en el constructor de App,
+    /// antes de conectar y también con <c>-ocultoHastaConectar</c>). Una radio retenida antes de arrancar no lo ha creado. Solo se abre para mirar, no se toma.
+    /// No dice de qué proceso es. Si existe pero no se puede abrir (radio elevada), cuenta como que existe.
+    /// </summary>
+    public static bool HayMutexRadio()
+    {
+        try
+        {
+            if (!Mutex.TryOpenExisting(NombreMutexRadio, out var m)) return false;
+            m.Dispose();
+            return true;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Registro.Aviso($"No se pudo mirar el mutex de SC-Radio: {ex.Message}");
+            return false;
+        }
+    }
+
     /// <summary>Equivale a Stop-SRSProcesses: cierra SR-ClientRadio y SRS-Server; false si alguno sigue vivo.</summary>
-    public static async Task<bool> CerrarProcesosAsync(CancellationToken ct)
+    public static Task<bool> CerrarProcesosAsync(CancellationToken ct) => CerrarProcesosAsync(ct, ProcesosSrs);
+
+    /// <summary>Cierra solo los procesos con esos nombres (sin .exe); false si alguno sigue vivo o no se pudo cerrar (acceso denegado...).</summary>
+    public static async Task<bool> CerrarProcesosAsync(CancellationToken ct, string[] nombres)
     {
         var todosCerrados = true;
-        foreach (var nombre in ProcesosSrs)
+        foreach (var nombre in nombres)
         {
             var corriendo = Process.GetProcessesByName(nombre);
             if (corriendo.Length == 0)

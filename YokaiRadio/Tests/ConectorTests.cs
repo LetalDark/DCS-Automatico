@@ -730,6 +730,48 @@ public class ConectorTests : IDisposable
         Assert.Equal(EstadoPaso.Error, _ui.Pasos[^1].Estado);
     }
 
+    [Theory]
+    [InlineData("no disponible (baneado del servidor)", "Estás baneado de este servidor\nHabla con un administrador.")]
+    [InlineData("no disponible (expulsado del servidor)", "Te han expulsado del servidor")]
+    public async Task Sc4_baneado_o_expulsado_avisa_solo_con_Salir_sin_reintentar_ni_abrir_la_radio(string linea, string textoEsperado)
+    {
+        Csv("Prueba,127.0.0.1:5002,True,");
+        CfgNombre("Piloto");
+        ContrasenaEam.Guardar(Dat, Guardada);
+        _lineaDelFork = linea;
+        _ui.Elecciones.Enqueue(0); // lo único que se puede pulsar: [Salir]
+        var r = await Ejecutar(Sc4);
+
+        Assert.False(r.Correcto); Assert.True(r.UsuarioSalio);
+        var aviso = Assert.Single(_ui.Avisos);
+        Assert.True(aviso.Error);
+        Assert.Equal(new[] { "Salir" }, aviso.Botones);       // ni [Reintentar] ni [Abrir SC-Radio]
+        Assert.Equal(textoEsperado, aviso.Texto);
+        Assert.DoesNotContain("EAM", aviso.Texto);
+        Assert.Single(_lanzamientos);                          // no relanza
+        Assert.Equal(1, _ui.AjustesOcultados);                 // y el enlace "Ajustes" no se ofrece
+        Assert.True(File.Exists(Dat));                         // la contraseña no se toca
+        Assert.Empty(_ui.Solicitudes);                         // y no se vuelve a pedir nada
+        Assert.True(_procesos[0].Salido);
+        Assert.False(_procesos[0].Muerto);                     // salió solo: no hubo que cerrarlo
+        Assert.Equal(EstadoPaso.Error, _ui.Pasos[^1].Estado);
+    }
+
+    [Fact]
+    public async Task Sc4_no_disponible_sin_parentesis_de_las_lineas_viejas_sigue_igual()
+    {
+        Csv("Prueba,127.0.0.1:5002,True,");
+        CfgNombre("Piloto");
+        ContrasenaEam.Guardar(Dat, Guardada);
+        _lineaDelFork = "no disponible";
+        var r = await Ejecutar(Sc4);
+
+        Assert.False(r.Correcto);
+        var aviso = Assert.Single(_ui.Avisos);
+        Assert.Equal(new[] { "Reintentar", "Salir" }, aviso.Botones);
+        Assert.Contains("error inesperado", aviso.Texto);
+    }
+
     [Fact]
     public async Task Sc4_Reintentar_vuelve_a_lanzar_sin_pedir_nada_y_puede_conectar()
     {
