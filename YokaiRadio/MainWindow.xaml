@@ -2,7 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Yokai Radio" Icon="Yokai-SRS.ico"
-        Width="560" Height="340"
+        Width="560" Height="380"
         WindowStyle="None" ResizeMode="NoResize" WindowStartupLocation="CenterScreen"
         ShowInTaskbar="True" Background="{StaticResource Fondo}"
         FontFamily="Segoe UI, Segoe UI Symbol" Foreground="{StaticResource Texto}"
@@ -14,6 +14,7 @@
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
@@ -42,11 +43,15 @@
             <!-- Estado / pregunta / error -->
             <TextBlock x:Name="TextoEstado" Grid.Row="2" Margin="0,14,0,0" FontSize="13" TextWrapping="Wrap" VerticalAlignment="Top"/>
 
+            <!-- Contraseña EAM (solo cuando se pide) -->
+            <PasswordBox x:Name="CajaContrasena" Grid.Row="3" Style="{StaticResource CajaClave}" Margin="0,6,0,0" Visibility="Collapsed"
+                         AutomationProperties.Name="Contraseña" KeyDown="CajaContrasena_KeyDown"/>
+
             <!-- Botones de pregunta -->
-            <StackPanel x:Name="Botones" Grid.Row="3" Orientation="Horizontal" Margin="0,6,0,10" Visibility="Collapsed"/>
+            <StackPanel x:Name="Botones" Grid.Row="4" Orientation="Horizontal" Margin="0,6,0,10" Visibility="Collapsed"/>
 
             <!-- Barra y pie -->
-            <StackPanel Grid.Row="4">
+            <StackPanel Grid.Row="5">
                 <Border x:Name="Pista" Height="4" Background="{StaticResource Pista}" CornerRadius="2" ClipToBounds="True">
                     <Border x:Name="Relleno" Background="{StaticResource Acento}" CornerRadius="2" HorizontalAlignment="Left" Width="0">
                         <Border.RenderTransform>

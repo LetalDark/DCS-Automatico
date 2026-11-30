@@ -5,9 +5,9 @@ public sealed class Opciones
 {
     /// <summary>Forzar descargar y reinstalar SC-Radio aunque ya este al dia.</summary>
     public bool Reinstalar { get; private set; }
-    /// <summary>Abrir sin conectar (lo usa la entrega 1c).</summary>
+    /// <summary>Abrir SC-Radio sin conectar.</summary>
     public bool SinAutoConexion { get; private set; }
-    /// <summary>Olvidar la contrasena EAM guardada (lo usa la entrega 1c).</summary>
+    /// <summary>Olvidar la contrasena EAM guardada y volver a pedirla.</summary>
     public bool CambiarContrasenaEAM { get; private set; }
     /// <summary>Solo pruebas: carpeta que sustituye a %LOCALAPPDATA%\DCS-SimpleRadio-Standalone.</summary>
     public string? Raiz { get; private set; }

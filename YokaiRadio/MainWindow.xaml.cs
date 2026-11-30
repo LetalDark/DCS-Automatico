@@ -124,6 +124,62 @@ public partial class MainWindow : Window, IInterfaz
         Registro.Info($"Pregunta/aviso: {texto.Replace('\n', ' ')} [{string.Join(" / ", botones)}]");
 
         var tcs = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        PonerBotones(botones, indice =>
+        {
+            Registro.Info($"Elegido: {botones[indice]}");
+            tcs.TrySetResult(indice);
+        });
+        return tcs.Task;
+    }
+
+    // Contraseña EAM: la caja se vacía al leerla y nunca pasa por el registro (solo se registra qué botón se pulsó).
+    private TaskCompletionSource<string?>? _clave;
+
+    public Task<string?> PedirContrasenaAsync(string texto)
+    {
+        Progreso(0, null);
+        TextoEstado.Foreground = (Brush)FindResource("Texto");
+        TextoEstado.Text = texto;
+        Registro.Info("Pregunta: contraseña EAM [Guardar / Ahora no]");
+
+        var tcs = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _clave = tcs;
+        CajaContrasena.Clear();
+        CajaContrasena.Visibility = Visibility.Visible;
+        PonerBotones(new[] { "Guardar", "Ahora no" }, indice =>
+        {
+            var escrita = CajaContrasena.Password;
+            CajaContrasena.Clear();
+            CajaContrasena.Visibility = Visibility.Collapsed;
+            _clave = null;
+            Registro.Info(indice == 0 ? "Elegido: Guardar" : "Elegido: Ahora no (sin EAM)");
+            tcs.TrySetResult(indice == 0 && escrita.Length > 0 ? escrita : null);
+        });
+        Dispatcher.BeginInvoke(new Action(() => CajaContrasena.Focus()), System.Windows.Threading.DispatcherPriority.Input);
+        return tcs.Task;
+    }
+
+    // Enter en la caja = [Guardar]
+    private void CajaContrasena_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter && _clave is not null && Botones.Children.Count > 0)
+            ((Button)Botones.Children[0]).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+    }
+
+    public void Ocultar()
+    {
+        if (IsVisible) Hide();
+    }
+
+    public void Mostrar()
+    {
+        if (IsVisible) return;
+        Show();
+        Activate();
+    }
+
+    private void PonerBotones(string[] botones, Action<int> alElegir)
+    {
         Botones.Children.Clear();
         for (var i = 0; i < botones.Length; i++)
         {
@@ -139,13 +195,11 @@ public partial class MainWindow : Window, IInterfaz
             {
                 Botones.Visibility = Visibility.Collapsed;
                 Botones.Children.Clear();
-                Registro.Info($"Elegido: {botones[indice]}");
-                tcs.TrySetResult(indice);
+                alElegir(indice);
             };
             Botones.Children.Add(boton);
         }
         Botones.Visibility = Visibility.Visible;
-        return tcs.Task;
     }
 
     // === Barra: real (fraccion) o indeterminada (franja que va y viene) ===

@@ -1,11 +1,13 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net10.0-windows</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <IsPackable>false</IsPackable>
     <RootNamespace>YokaiRadio.Tests</RootNamespace>
+    <!-- ProtectedData (DPAPI) viene en el runtime de escritorio, el mismo que usa el exe -->
+    <UseWPF>true</UseWPF>
   </PropertyGroup>
 
   <ItemGroup>
@@ -19,7 +21,13 @@
     <Compile Include="..\Logica\*.cs" LinkBase="Logica" />
     <!-- También ConsultaFechas: no usa WPF ni la red (se le inyectan), solo archivos y Logica -->
     <Compile Include="..\Servicios\ConsultaFechas.cs" LinkBase="Servicios" />
+    <!-- Conexion (1c): Conector recibe la interfaz y el arranque de procesos inyectados; ContrasenaEam usa DPAPI (de ahi net10.0-windows) -->
+    <Compile Include="..\Servicios\Conector.cs" LinkBase="Servicios" />
+    <Compile Include="..\Servicios\ContrasenaEam.cs" LinkBase="Servicios" />
+    <Compile Include="..\Servicios\IInterfaz.cs" LinkBase="Servicios" />
+    <Compile Include="..\Servicios\Registro.cs" LinkBase="Servicios" />
     <Using Include="Xunit" />
+    <Using Include="System.IO" />
   </ItemGroup>
 
 </Project>

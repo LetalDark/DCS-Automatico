@@ -3,32 +3,15 @@ using YokaiRadio.Logica;
 
 namespace YokaiRadio.Servicios;
 
-public enum Paso { Launcher, ScRadio, Archivos, Radio }
-
-public enum EstadoPaso { Pendiente, Activo, Hecho, Omitido, Error }
-
-/// <summary>Lo que el flujo necesita de la pantalla. Todas las llamadas se hacen desde el hilo de la interfaz.</summary>
-public interface IInterfaz
-{
-    void MarcarPaso(Paso paso, EstadoPaso estado, string? nota = null);
-    void Estado(string texto);
-    /// <summary>fraccion 0..1 = barra real; null = indeterminada.</summary>
-    void Progreso(double? fraccion, string? detalle);
-    /// <summary>Muestra el texto y los botones y espera el elegido (indice). esError pinta el texto como error.</summary>
-    Task<int> ElegirAsync(string texto, bool esError, params string[] botones);
-    /// <summary>true mientras hay que impedir cerrar la ventana (extraer a medias dejaria SC-Radio roto).</summary>
-    void BloquearCierre(bool bloquear);
-}
-
 /// <summary>
-/// Flujo de SRS-Launcher.ps1 hasta la conexión, mismo orden y mismas decisiones. Entrega 1a (SC-Radio):
+/// Flujo de SRS-Launcher.ps1, mismo orden y mismas decisiones. Entrega 1a (SC-Radio):
 /// abierto -> sale, versión instalada, última, decidir, descargar, cerrar procesos, extraer, borrar Server, desbloquear, borrar ZIP.
 /// Entrega 1b: radios y frecuencias (<see cref="ActualizadorArchivos"/>).
+/// Entrega 1c: contraseña EAM, abrir SC-Radio y conectar (<see cref="Conector"/>).
 /// </summary>
 public sealed class Flujo
 {
     public const string RepoPorDefecto = "LetalDark/DCS-SimpleRadioStandalone";
-    public const string TextoPendiente = "Pendiente: conexión (entrega 1c)";
 
     private readonly IInterfaz _ui;
     private readonly Opciones _opciones;
@@ -124,19 +107,19 @@ public sealed class Flujo
         }
 
         _ui.Progreso(0, null);
-        var lineas = new List<string>();
-        var haFallado = falloInstalacion is not null;
-        if (haFallado)
+        // Problemas que no impiden seguir (como en el ps1): se cuentan al final, solo si hay algo que contar.
+        var avisos = new List<string>();
+        if (falloInstalacion is not null)
         {
-            // Hay una versión anterior instalada: el ps1 seguiría adelante con ella.
+            // Hay una versión anterior instalada: el ps1 sigue adelante con ella.
             _ui.MarcarPaso(Paso.ScRadio, EstadoPaso.Error, "no se pudo actualizar");
-            lineas.Add($"No se pudo actualizar SC-Radio: {falloInstalacion}");
-            lineas.Add($"Sigue instalada la versión {final.Version}.");
+            avisos.Add($"No se pudo actualizar SC-Radio: {falloInstalacion}");
+            avisos.Add($"Sigue instalada la versión {final.Version}.");
         }
         else
         {
             _ui.MarcarPaso(Paso.ScRadio, EstadoPaso.Hecho, final.Version);
-            lineas.Add(instalar ? $"SC-Radio {final.Version} instalado."
+            Registro.Info(instalar ? $"SC-Radio {final.Version} instalado."
                 : accion == AccionInstalacion.PreguntarActualizar ? $"SC-Radio {final.Version} instalado (hay una versión nueva, {ultima.Version}, que no se instala)."
                 : !ultima.Exito ? $"SC-Radio {final.Version} instalado (no se pudo comprobar si hay una versión nueva)."
                 : $"SC-Radio {final.Version} ya está instalado y actualizado.");
@@ -145,16 +128,20 @@ public sealed class Flujo
         // Radios y frecuencias: el ps1 sigue con esto aunque la actualización haya fallado, si queda una versión instalada.
         var archivos = await new ActualizadorArchivos(_ui, _instalacion.Cliente).EjecutarAsync(ct);
         if (archivos.Fallidos.Count > 0)
-            lineas.Add($"No se pudo descargar: {string.Join(", ", archivos.Fallidos)}.");
+            avisos.Add($"No se pudo descargar: {string.Join(", ", archivos.Fallidos)}.");
         else if (archivos.SinDatos)
-            lineas.Add("Radios y frecuencias: sin datos de GitHub esta vez, se dejan como están.");
-        lineas.Add(TextoPendiente);
+            Registro.Info("Radios y frecuencias: sin datos de GitHub esta vez, se dejan como están.");
 
-        var mensaje = string.Join('\n', lineas);
-        var botones = haFallado ? new[] { "Reintentar", "Salir" } : new[] { "Salir" };
+        // Abrir SC-Radio y conectar (1c). Si todo va bien la ventana se oculta y el proceso sale en silencio al terminar.
+        var conexion = await new Conector(_ui, _opciones).EjecutarAsync(final.Ruta!, final.Version, ct);
+        if (conexion.Mensaje is not null) avisos.Add(conexion.Mensaje);
+
+        if (avisos.Count == 0) return true;
+        var mensaje = string.Join('\n', avisos);
         Registro.Info(mensaje.Replace('\n', ' '));
-        var elegido = await _ui.ElegirAsync(mensaje, haFallado || archivos.Fallidos.Count > 0, botones);
-        return !(botones.Length == 2 && elegido == 0);
+        _ui.Mostrar();
+        await _ui.ElegirAsync(mensaje, true, "Salir");
+        return true;
     }
 
     /// <summary>Descarga, cierra procesos, extrae, desbloquea y limpia. Devuelve null si fue bien o el motivo si fallo.</summary>
