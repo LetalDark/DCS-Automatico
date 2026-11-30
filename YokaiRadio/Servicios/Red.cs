@@ -10,7 +10,13 @@ public sealed record UltimaVersion(bool Exito, string? Version, string? Error);
 
 public sealed record ResultadoDescarga(bool Exito, string? Ruta, string? Error);
 
-/// <summary>Red: version mas reciente (por redireccion de releases/latest, sin API) y descarga con progreso real.</summary>
+/// <summary>Un archivo bajado a memoria: bytes si fue bien; si no, el estado HTTP (null = sin respuesta) y el motivo.</summary>
+public sealed record RespuestaArchivo(byte[]? Bytes, int? Estado, string? Error)
+{
+    public bool Exito => Bytes is not null;
+}
+
+/// <summary>Red: version mas reciente (por redireccion de releases/latest, sin API), descarga con progreso real y archivos pequeños del repo (raw).</summary>
 public static class Red
 {
     /// <summary>Mismo minimo que el ps1: un ZIP de menos de 265 MB se considera corrupto.</summary>
@@ -153,17 +159,21 @@ public static class Red
         }
     }
 
-    /// <summary>Una llamada a la API de GitHub (sin autenticar), 15 s como el ps1. Nunca lanza salvo si se cancela desde fuera.</summary>
-    public static async Task<RespuestaApi> ConsultarApiAsync(string url, CancellationToken ct)
+    /// <summary>
+    /// Un archivo pequeño del repo (raw.githubusercontent.com, sin API) en memoria, 15 s como máximo. Nunca lanza salvo si se cancela
+    /// desde fuera. <paramref name="Estado"/> es el HTTP si hubo respuesta y null si no (sin red, DNS, tiempo agotado).
+    /// </summary>
+    public static async Task<RespuestaArchivo> DescargarBytesAsync(string url, CancellationToken ct)
     {
         try
         {
             using var limite = CancellationTokenSource.CreateLinkedTokenSource(ct);
             limite.CancelAfter(TimeSpan.FromSeconds(15));
             using var respuesta = await Http.GetAsync(url, limite.Token).ConfigureAwait(false);
-            var texto = await respuesta.Content.ReadAsStringAsync(limite.Token).ConfigureAwait(false);
             var estado = (int)respuesta.StatusCode;
-            return new RespuestaApi(estado, texto, respuesta.IsSuccessStatusCode ? null : $"HTTP {estado} {respuesta.ReasonPhrase}");
+            if (!respuesta.IsSuccessStatusCode) return new RespuestaArchivo(null, estado, $"HTTP {estado} {respuesta.ReasonPhrase}");
+            var bytes = await respuesta.Content.ReadAsByteArrayAsync(limite.Token).ConfigureAwait(false);
+            return new RespuestaArchivo(bytes, estado, null);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -171,11 +181,11 @@ public static class Red
         }
         catch (OperationCanceledException)
         {
-            return new RespuestaApi(null, null, "tiempo de espera agotado (15 s)");
+            return new RespuestaArchivo(null, null, "tiempo de espera agotado (15 s)");
         }
         catch (Exception ex)
         {
-            return new RespuestaApi(null, null, ex.Message);
+            return new RespuestaArchivo(null, null, ex.Message);
         }
     }
 
