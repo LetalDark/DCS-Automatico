@@ -1,6 +1,6 @@
 namespace YokaiRadio.Logica;
 
-/// <summary>Argumentos de linea de comandos: las tres opciones de hoy del ps1 y tres solo para pruebas.</summary>
+/// <summary>Argumentos de linea de comandos: las tres opciones de hoy del ps1, <c>--comprobar</c> (lo usa el ps1 migrador) y varias solo para pruebas.</summary>
 public sealed class Opciones
 {
     /// <summary>Forzar descargar y reinstalar SC-Radio aunque ya este al dia.</summary>
@@ -19,6 +19,15 @@ public sealed class Opciones
     /// https://github.com/dueno/nombre. Sin valor: las releases de LetalDark/DCS-Automatico.
     /// </summary>
     public string? FuenteLauncher { get; private set; }
+    /// <summary>
+    /// <c>--comprobar</c>: sale con codigo 0 sin abrir ninguna ventana. Lo usa el ps1 migrador para saber que este exe
+    /// arranca en ese PC (runtime, antivirus) antes de pasarle el control.
+    /// </summary>
+    public bool Comprobar { get; private set; }
+    /// <summary>
+    /// Solo pruebas (<c>--canal</c>): de donde sale canal.txt. Un archivo, una URL o, sin valor, el de la rama main del repo.
+    /// </summary>
+    public string? FuenteCanal { get; private set; }
     /// <summary>Los argumentos tal como llegaron, para relanzar el exe actualizado con los mismos.</summary>
     public IReadOnlyList<string> ArgumentosOriginales { get; private set; } = Array.Empty<string>();
     public List<string> Desconocidos { get; } = new();
@@ -42,6 +51,11 @@ public sealed class Opciones
                 case "reinstalar": o.Reinstalar = true; break;
                 case "sinautoconexion": o.SinAutoConexion = true; break;
                 case "cambiarcontrasenaeam": o.CambiarContrasenaEAM = true; break;
+                case "comprobar": o.Comprobar = true; break;
+                case "canal":
+                    if (valor is null && i + 1 < lista.Count) valor = lista[++i];
+                    o.FuenteCanal = string.IsNullOrWhiteSpace(valor) ? null : valor;
+                    break;
                 case "raiz":
                     if (valor is null && i + 1 < lista.Count) valor = lista[++i];
                     o.Raiz = string.IsNullOrWhiteSpace(valor) ? null : valor;

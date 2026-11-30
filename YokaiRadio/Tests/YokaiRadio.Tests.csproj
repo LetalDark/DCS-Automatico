@@ -32,6 +32,9 @@
     <Compile Include="..\Servicios\FuentesLauncher.cs" LinkBase="Servicios" />
     <Compile Include="..\Servicios\Red.cs" LinkBase="Servicios" />
     <Compile Include="..\Servicios\FuenteGitHub.cs" LinkBase="Servicios" />
+    <!-- Migracion (entrega 3): vuelta al .cmd y devolucion de accesos directos (reales, en carpetas temporales) -->
+    <Compile Include="..\Servicios\Accesos.cs" LinkBase="Servicios" />
+    <Compile Include="..\Servicios\VueltaPs1.cs" LinkBase="Servicios" />
     <Using Include="Xunit" />
     <Using Include="System.IO" />
   </ItemGroup>

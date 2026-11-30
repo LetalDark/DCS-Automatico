@@ -131,6 +131,28 @@ public static class Red
         }
     }
 
+    /// <summary>Un texto pequeño (canal.txt): null si no se pudo leer en <paramref name="segundosLimite"/> segundos. Nunca lanza salvo si se cancela desde fuera.</summary>
+    public static async Task<string?> LeerTextoAsync(string url, int segundosLimite, CancellationToken ct)
+    {
+        try
+        {
+            using var limite = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            limite.CancelAfter(TimeSpan.FromSeconds(segundosLimite));
+            using var respuesta = await Http.GetAsync(url, limite.Token).ConfigureAwait(false);
+            respuesta.EnsureSuccessStatusCode();
+            return await respuesta.Content.ReadAsStringAsync(limite.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Registro.Aviso($"No se pudo leer {url}: {ex.Message}");
+            return null;
+        }
+    }
+
     /// <summary>Una llamada a la API de GitHub (sin autenticar), 15 s como el ps1. Nunca lanza salvo si se cancela desde fuera.</summary>
     public static async Task<RespuestaApi> ConsultarApiAsync(string url, CancellationToken ct)
     {

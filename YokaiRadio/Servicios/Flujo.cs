@@ -42,6 +42,11 @@ public sealed class Flujo
         _ui.MarcarPaso(Paso.ScRadio, EstadoPaso.Pendiente);
         _ui.MarcarPaso(Paso.Archivos, EstadoPaso.Pendiente);
         _ui.MarcarPaso(Paso.Radio, EstadoPaso.Pendiente);
+        if (await VolverAlPs1Async(ct))
+        {
+            Registro.Info("=== FIN (devuelto a SRS-Launcher.cmd) ===");
+            return;
+        }
         if (await ActualizarLauncherAsync(ct))
         {
             Registro.Info("=== FIN (relanzado con la versión nueva) ===");
@@ -54,6 +59,36 @@ public sealed class Flujo
             if (terminar) break;
         }
         Registro.Info("=== FIN ===");
+    }
+
+    /// <summary>
+    /// Migracion (entrega 3): si canal.txt de la rama main dice "ps1", se devuelven los accesos directos que cambio el ps1 migrador,
+    /// se lanza SRS-Launcher.cmd y este proceso sale (True). Sin red o con un canal ilegible el exe sigue. Con <c>--raiz</c> (pruebas) no se mira
+    /// salvo que se pase tambien <c>--canal</c>: asi un exe de prueba nunca lanza el launcher de verdad por un canal.txt publicado.
+    /// </summary>
+    private async Task<bool> VolverAlPs1Async(CancellationToken ct)
+    {
+        if (_opciones.Raiz is not null && _opciones.FuenteCanal is null)
+        {
+            Registro.Info("Canal del launcher: no se comprueba (--raiz sin --canal)");
+            return false;
+        }
+        var exe = Environment.ProcessPath;
+        var carpetaExe = (exe is null ? null : Path.GetDirectoryName(exe)) ?? AppContext.BaseDirectory;
+        // Con --raiz el .cmd es el de la carpeta de prueba y nunca se baja el de GitHub (no se lanzaria el de verdad).
+        Func<string, string, CancellationToken, Task<bool>>? descargar = _opciones.Raiz is null ? null : (_, _, _) => Task.FromResult(false);
+        var r = await VueltaPs1.VolverSiHaceFaltaAsync(_opciones.FuenteCanal, carpetaExe, _instalacion.Cliente, ct, descargarCmd: descargar);
+        switch (r.Estado)
+        {
+            case EstadoVuelta.Vuelto:
+                _ui.Ocultar();
+                return true;
+            case EstadoVuelta.Fallo:
+                Registro.Aviso($"El canal dice ps1 pero {r.Detalle}: el launcher sigue.");
+                return false;
+            default:
+                return false;
+        }
     }
 
     /// <summary>

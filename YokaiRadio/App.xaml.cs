@@ -14,6 +14,14 @@ public partial class App : Application
     {
         base.OnStartup(e);
 
+        // --comprobar: lo usa el ps1 migrador para saber que este exe arranca en este PC. Sin ventana, sin log, sin red.
+        var opciones = Opciones.Parsear(e.Args);
+        if (opciones.Comprobar)
+        {
+            Environment.Exit(0);
+            return;
+        }
+
         Version = Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? Version;
         var carpeta = Path.GetDirectoryName(Environment.ProcessPath) ?? AppContext.BaseDirectory;
         Registro.Iniciar(carpeta);
@@ -25,7 +33,6 @@ public partial class App : Application
             args.Handled = true;
         };
 
-        var opciones = Opciones.Parsear(e.Args);
         new MainWindow(opciones).Show();
     }
 }
