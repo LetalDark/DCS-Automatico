@@ -62,6 +62,29 @@
             </Setter>
         </Style>
 
+        <Style x:Key="CajaTexto" TargetType="TextBox">
+            <Setter Property="Background" Value="{StaticResource Pista}"/>
+            <Setter Property="Foreground" Value="{StaticResource Texto}"/>
+            <Setter Property="CaretBrush" Value="{StaticResource Texto}"/>
+            <Setter Property="BorderBrush" Value="{StaticResource Borde}"/>
+            <Setter Property="FontSize" Value="14"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TextBox">
+                        <Border x:Name="Marco" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="1" CornerRadius="3" Padding="8,6">
+                            <ScrollViewer x:Name="PART_ContentHost" Focusable="False" VerticalScrollBarVisibility="Hidden" HorizontalScrollBarVisibility="Hidden"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Marco" Property="BorderBrush" Value="{StaticResource Acento}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <!-- Enlace discreto (Button para que el clic no lo trague el arrastre de la ventana y sea invocable por UI Automation) -->
         <Style x:Key="Enlace" TargetType="Button">
             <Setter Property="Foreground" Value="{StaticResource TextoSuave}"/>

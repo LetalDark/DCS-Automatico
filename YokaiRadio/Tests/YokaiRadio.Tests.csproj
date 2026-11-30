@@ -25,6 +25,7 @@
     <Compile Include="..\Servicios\Conector.cs" LinkBase="Servicios" />
     <Compile Include="..\Servicios\ContrasenaEam.cs" LinkBase="Servicios" />
     <Compile Include="..\Servicios\IInterfaz.cs" LinkBase="Servicios" />
+    <Compile Include="..\Servicios\Proceso.cs" LinkBase="Servicios" />
     <Compile Include="..\Servicios\Registro.cs" LinkBase="Servicios" />
     <Using Include="Xunit" />
     <Using Include="System.IO" />

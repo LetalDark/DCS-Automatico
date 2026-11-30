@@ -135,8 +135,8 @@ public partial class MainWindow : Window, IInterfaz
         return tcs.Task;
     }
 
-    // Contraseña EAM: la caja se vacía al leerla y nunca pasa por el registro (solo se registra qué botón se pulsó).
-    private TaskCompletionSource<string?>? _clave;
+    // Contraseña (y nombre): las cajas se vacían al leerlas y nada de lo escrito pasa por el registro (solo qué botón se pulsó).
+    private bool _formularioActivo;
 
     public Task<string?> PedirContrasenaAsync(string texto)
     {
@@ -144,30 +144,152 @@ public partial class MainWindow : Window, IInterfaz
         TextoEstado.Foreground = (Brush)FindResource("Texto");
         TextoEstado.Text = texto;
         EnlaceDetalles.Visibility = Visibility.Collapsed;
-        Registro.Info("Pregunta: contraseña EAM [Guardar / Ahora no]");
+        Registro.Info("Pregunta: contraseña [Guardar / Ahora no]");
 
         var tcs = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _clave = tcs;
-        CajaContrasena.Clear();
-        CajaContrasena.Visibility = Visibility.Visible;
+        AbrirFormulario(pedirNombre: false, nombreInicial: null, aviso: null, etiquetaClave: null);
         PonerBotones(new[] { "Guardar", "Ahora no" }, indice =>
         {
             var escrita = CajaContrasena.Password;
-            CajaContrasena.Clear();
-            CajaContrasena.Visibility = Visibility.Collapsed;
-            _clave = null;
-            Registro.Info(indice == 0 ? "Elegido: Guardar" : "Elegido: Ahora no (sin EAM)");
+            CerrarFormulario();
+            Registro.Info(indice == 0 ? "Elegido: Guardar" : "Elegido: Ahora no");
             tcs.TrySetResult(indice == 0 && escrita.Length > 0 ? escrita : null);
         });
-        Dispatcher.BeginInvoke(new Action(() => CajaContrasena.Focus()), System.Windows.Threading.DispatcherPriority.Input);
         return tcs.Task;
     }
 
-    // Enter en la caja = [Guardar]
-    private void CajaContrasena_KeyDown(object sender, KeyEventArgs e)
+    /// <summary>Entrega 1d: nombre y/o contraseña con validación en la propia ventana (no vuelve hasta que sirven o se pulsa el secundario).</summary>
+    public Task<DatosConexion?> PedirDatosAsync(SolicitudDatos s)
     {
-        if (e.Key == Key.Enter && _clave is not null && Botones.Children.Count > 0)
+        Progreso(0, null);
+        TextoEstado.Foreground = (Brush)FindResource("TextoSuave");
+        TextoEstado.Text = s.Titulo ?? "";
+        EnlaceDetalles.Visibility = Visibility.Collapsed;
+        Registro.Info($"Pantalla de datos: nombre={s.PedirNombre}, contraseña={s.PedirContrasena}{(s.ContrasenaOpcional ? " (opcional)" : "")}"
+            + $"{(s.Aviso is null ? "" : $", aviso '{s.Aviso}'")} [Guardar / {s.BotonSecundario}]");
+
+        var tcs = new TaskCompletionSource<DatosConexion?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        AbrirFormulario(s.PedirNombre, s.NombreInicial, s.Aviso, s.PedirContrasena ? Conector.TextoPregunta : null);
+        if (!s.PedirContrasena) FilaClave.Visibility = Visibility.Collapsed;
+
+        void Armar() => PonerBotones(new[] { "Guardar", s.BotonSecundario }, indice =>
+        {
+            if (indice == 0)
+            {
+                var error = Validar(s);
+                if (error is not null)
+                {
+                    Registro.Info($"Datos no válidos: {error}");
+                    AvisoFormulario.Text = error;
+                    AvisoFormulario.Visibility = Visibility.Visible;
+                    Armar(); // el formulario sigue abierto
+                    EnfocarPrimeraCaja();
+                    return;
+                }
+                var nombre = s.PedirNombre ? CajaNombre.Text.Trim() : null;
+                var clave = s.PedirContrasena && CajaContrasena.Password.Length > 0 ? CajaContrasena.Password : null;
+                CerrarFormulario();
+                Registro.Info("Elegido: Guardar");
+                tcs.TrySetResult(new DatosConexion(nombre, clave));
+                return;
+            }
+            CerrarFormulario();
+            Registro.Info($"Elegido: {s.BotonSecundario}");
+            tcs.TrySetResult(null);
+        });
+        Armar();
+        return tcs.Task;
+    }
+
+    private string? Validar(SolicitudDatos s)
+    {
+        if (s.PedirNombre)
+        {
+            var nombre = CajaNombre.Text.Trim();
+            if (nombre != (s.NombreInicial ?? "")) // un nombre que ya estaba guardado no se vuelve a juzgar
+            {
+                var error = Conexion.NombreNoValido(nombre);
+                if (error is not null) return error;
+            }
+            else if (nombre.Length == 0) return Conexion.NombreNoValido(nombre);
+        }
+        if (s.PedirContrasena && !s.ContrasenaOpcional && CajaContrasena.Password.Length == 0)
+            return "Escribe la contraseña.";
+        return null;
+    }
+
+    private void AbrirFormulario(bool pedirNombre, string? nombreInicial, string? aviso, string? etiquetaClave)
+    {
+        _formularioActivo = true;
+        EnlaceAjustes.Visibility = Visibility.Collapsed; // el formulario ya es Ajustes
+        Pasos.Visibility = pedirNombre || aviso is not null || etiquetaClave is not null ? Visibility.Collapsed : Visibility.Visible;
+        AvisoFormulario.Text = aviso ?? "";
+        AvisoFormulario.Visibility = aviso is null ? Visibility.Collapsed : Visibility.Visible;
+        FilaNombre.Visibility = pedirNombre ? Visibility.Visible : Visibility.Collapsed;
+        CajaNombre.Text = nombreInicial ?? "";
+        FilaClave.Visibility = Visibility.Visible;
+        EtiquetaClave.Text = etiquetaClave ?? "";
+        EtiquetaClave.Visibility = etiquetaClave is null ? Visibility.Collapsed : Visibility.Visible;
+        CajaContrasena.Clear();
+        Formulario.Visibility = Visibility.Visible;
+        EnfocarPrimeraCaja();
+    }
+
+    private void CerrarFormulario()
+    {
+        CajaContrasena.Clear();
+        CajaNombre.Clear();
+        Formulario.Visibility = Visibility.Collapsed;
+        Pasos.Visibility = Visibility.Visible;
+        if (!_ajustesOculto) EnlaceAjustes.Visibility = Visibility.Visible;
+        _formularioActivo = false;
+    }
+
+    private void EnfocarPrimeraCaja() => Dispatcher.BeginInvoke(new Action(() =>
+    {
+        if (FilaNombre.Visibility == Visibility.Visible) CajaNombre.Focus();
+        else CajaContrasena.Focus();
+    }), System.Windows.Threading.DispatcherPriority.Input);
+
+    // Enter en una caja = [Guardar]
+    private void Caja_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter && _formularioActivo && Botones.Children.Count > 0)
             ((Button)Botones.Children[0]).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+    }
+
+    // === Ajustes (enlace discreto de la splash) ===
+
+    public bool AjustesSolicitados { get; private set; }
+    private bool _ajustesOculto;
+
+    public void OcultarAjustes()
+    {
+        _ajustesOculto = true;
+        EnlaceAjustes.Visibility = Visibility.Collapsed;
+    }
+
+    public bool TomarAjustes()
+    {
+        var pedido = AjustesSolicitados;
+        if (pedido)
+        {
+            AjustesSolicitados = false;
+            EnlaceAjustes.IsEnabled = true;
+            EnlaceAjustes.Opacity = 1;
+            EnlaceAjustes.Content = "Ajustes";
+        }
+        return pedido;
+    }
+
+    private void Ajustes_Click(object sender, RoutedEventArgs e)
+    {
+        // El recorrido sigue (puede estar descargando o conectando): el flujo lo toma al llegar a la conexión o en el siguiente intento.
+        AjustesSolicitados = true;
+        EnlaceAjustes.IsEnabled = false;
+        EnlaceAjustes.Opacity = 0.6;
+        EnlaceAjustes.Content = "Ajustes: se abren enseguida";
+        Registro.Info("Ajustes pedidos");
     }
 
     public void Ocultar()

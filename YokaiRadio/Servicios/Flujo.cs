@@ -8,6 +8,7 @@ namespace YokaiRadio.Servicios;
 /// abierto -> sale, versión instalada, última, decidir, descargar, cerrar procesos, extraer, borrar Server, desbloquear, borrar ZIP.
 /// Entrega 1b: radios y frecuencias (<see cref="ActualizadorArchivos"/>).
 /// Entrega 1c: contraseña EAM, abrir SC-Radio y conectar (<see cref="Conector"/>).
+/// Entrega 1d: con SC-Radio >= sc.4, nombre y contraseña solo si faltan y, con contraseña incorrecta, repregunta sin que la radio se vea.
 /// </summary>
 public sealed class Flujo
 {
@@ -134,12 +135,19 @@ public sealed class Flujo
 
         // Abrir SC-Radio y conectar (1c). Si todo va bien la ventana se oculta y el proceso sale en silencio al terminar.
         var conexion = await new Conector(_ui, _opciones).EjecutarAsync(final.Ruta!, final.Version, ct);
+        if (conexion.UsuarioSalio)
+        {
+            // Ya eligió [Salir] en una pantalla del conector (sin datos, o tras un error de conexión): no hay otra pantalla.
+            if (avisos.Count > 0) Registro.Info(string.Join(' ', avisos));
+            return true;
+        }
         if (conexion.Mensaje is not null) avisos.Add(conexion.Mensaje);
 
         if (avisos.Count == 0) return true;
         var mensaje = string.Join('\n', avisos);
         Registro.Info(mensaje.Replace('\n', ' '));
         _ui.Mostrar();
+        _ui.OcultarAjustes();
         await _ui.ElegirAsync(mensaje, true, "Salir");
         return true;
     }

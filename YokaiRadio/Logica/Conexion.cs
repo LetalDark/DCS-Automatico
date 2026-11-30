@@ -123,4 +123,102 @@ public static class Conexion
     public static string AvisoConexionManual(bool forkNuevo) => forkNuevo
         ? "pon la contraseña en Ajustes > Servidores (o marca el servidor con la estrella) y pulsa el icono de conexión del panel."
         : "pulsa el engranaje del panel de radios y conecta a mano.";
+
+    // === Entrega 1d: fork >= 2.4.1.0-sc.4 (-ocultoHastaConectar, -eamNombre, líneas que distinguen el motivo) ===
+
+    public const string MinimaForkOculto = "2.4.1.0-sc.4";
+    public const string OpcionOculto = "-ocultoHastaConectar";
+    public const string OpcionNombre = "-eamNombre=";
+    /// <summary>Código de salida de SC-Radio con -ocultoHastaConectar si ya había otra instancia abierta.</summary>
+    public const int CodigoOtraInstancia = 3;
+
+    private static readonly Regex PatronNombre = new(@"^\s*LastSeenName\s*=\s*(.*?)\s*$", RegexOptions.IgnoreCase);
+
+    /// <summary>
+    /// SC-Radio sabe arrancar oculto y fijar el nombre desde la 2.4.1.0-sc.4. Un ProductVersion con sufijo detrás
+    /// (<c>2.4.1.0-sc.4-algo</c>) cuenta como esa versión; una que no se entiende (oficial, vacía) cuenta como anterior.
+    /// </summary>
+    public static bool EsForkOculto(string? productVersion) => EsForkEamFavorito(productVersion, MinimaForkOculto);
+
+    /// <summary>
+    /// Nombre de global.cfg: primera línea <c>LastSeenName=...</c>, sin comillas de SharpConfig (<c>LastSeenName="Mi Nombre"</c>).
+    /// Null si no hay línea o está vacía. Solo lectura; el launcher nunca escribe global.cfg.
+    /// </summary>
+    public static string? LeerNombre(IEnumerable<string> lineasCfg)
+    {
+        foreach (var linea in lineasCfg)
+        {
+            var m = PatronNombre.Match(linea);
+            if (!m.Success) continue;
+            var v = m.Groups[1].Value;
+            if (v.Length >= 2 && v[0] == '"' && v[^1] == '"') v = v[1..^1].Trim();
+            return v.Length == 0 ? null : v;
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Motivo por el que un nombre no sirve (texto para la ventana) o null si vale. SC-Radio lo guarda en global.cfg con
+    /// SharpConfig, que trata de forma especial las comillas, ';', '#' y '='; con esos caracteres no se ha probado el guardado.
+    /// </summary>
+    public static string? NombreNoValido(string? nombre)
+    {
+        var n = nombre?.Trim() ?? "";
+        if (n.Length == 0) return "Escribe un nombre.";
+        if (n.Length > 40) return "El nombre es demasiado largo.";
+        if (n.Any(char.IsControl) || n.IndexOfAny(new[] { '"', ';', '#', '=' }) >= 0)
+            return "El nombre no puede llevar comillas ni los signos ; # =";
+        return null;
+    }
+
+    /// <summary>Argumentos del fork nuevo: -eam, arrancar oculto hasta el resultado y, solo si se pidió el nombre, -eamNombre=.</summary>
+    public static List<string> ArgumentosOculto(string? nombreNuevo)
+    {
+        var args = new List<string> { "-eam", OpcionOculto };
+        if (!string.IsNullOrWhiteSpace(nombreNuevo)) args.Add(OpcionNombre + nombreNuevo.Trim());
+        return args;
+    }
+
+    public enum ResultadoEam
+    {
+        Conectado,
+        ContrasenaIncorrecta,
+        ServidorInaccesible,
+        DireccionNoValida,
+        EamDesactivado,
+        SinRespuesta,
+        TiempoAgotado,
+        ErrorInesperado,
+        OtraInstancia,
+        SinContrasena,
+        SinFavorito,
+        /// <summary>Otro "no disponible (...)" que este launcher no conoce.</summary>
+        NoDisponible,
+        Desconocido,
+    }
+
+    /// <summary>Qué significa el texto tras "SC-Radio EAM: " del fork &gt;= sc.4 (tabla de srs-eam.md). Los prefijos son los de siempre.</summary>
+    public static ResultadoEam Clasificar(string texto)
+    {
+        var t = texto.Trim();
+        bool Empieza(string s) => t.StartsWith(s, StringComparison.OrdinalIgnoreCase);
+        bool Contiene(string s) => t.Contains(s, StringComparison.OrdinalIgnoreCase);
+
+        if (Empieza("conectado como")) return ResultadoEam.Conectado;
+        if (Empieza("no conectado")) return ResultadoEam.ContrasenaIncorrecta;
+        if (Empieza("sin favorito")) return ResultadoEam.SinFavorito;
+        if (Empieza("sin contrasena")) return ResultadoEam.SinContrasena;
+        if (Empieza("no disponible"))
+        {
+            if (Contiene("direccion no valida")) return ResultadoEam.DireccionNoValida;
+            if (Contiene("servidor inaccesible")) return ResultadoEam.ServidorInaccesible;
+            if (Contiene("desactivado")) return ResultadoEam.EamDesactivado;
+            if (Contiene("no ha respondido")) return ResultadoEam.SinRespuesta;
+            if (Contiene("tiempo agotado")) return ResultadoEam.TiempoAgotado;
+            if (Contiene("error inesperado")) return ResultadoEam.ErrorInesperado;
+            if (Contiene("otra instancia")) return ResultadoEam.OtraInstancia;
+            return ResultadoEam.NoDisponible;
+        }
+        return ResultadoEam.Desconocido;
+    }
 }

@@ -29,7 +29,7 @@
             </StackPanel>
 
             <!-- Pasos -->
-            <StackPanel Grid.Row="1" Margin="0,16,0,0">
+            <StackPanel x:Name="Pasos" Grid.Row="1" Margin="0,16,0,0">
                 <Grid Margin="0,0,0,3"><Grid.ColumnDefinitions><ColumnDefinition Width="24"/><ColumnDefinition Width="150"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                     <TextBlock x:Name="Icono0" FontSize="13"/><TextBlock Grid.Column="1" Text="Launcher" FontSize="13"/><TextBlock x:Name="Nota0" Grid.Column="2" FontSize="12" Foreground="{StaticResource TextoSuave}"/></Grid>
                 <Grid Margin="0,0,0,3"><Grid.ColumnDefinitions><ColumnDefinition Width="24"/><ColumnDefinition Width="150"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
@@ -43,9 +43,21 @@
             <!-- Estado / pregunta / error -->
             <TextBlock x:Name="TextoEstado" Grid.Row="2" Margin="0,14,0,0" FontSize="13" TextWrapping="Wrap" VerticalAlignment="Top"/>
 
-            <!-- Contraseña EAM (solo cuando se pide) -->
-            <PasswordBox x:Name="CajaContrasena" Grid.Row="3" Style="{StaticResource CajaClave}" Margin="0,6,0,0" Visibility="Collapsed"
-                         AutomationProperties.Name="Contraseña" KeyDown="CajaContrasena_KeyDown"/>
+            <!-- Datos de conexión (solo cuando se piden): aviso en rojo, nombre y contraseña -->
+            <StackPanel x:Name="Formulario" Grid.Row="3" Margin="0,6,0,0" Visibility="Collapsed">
+                <TextBlock x:Name="AvisoFormulario" Foreground="{StaticResource Acento}" FontSize="12" TextWrapping="Wrap"
+                           Margin="0,0,0,6" Visibility="Collapsed"/>
+                <StackPanel x:Name="FilaNombre" Margin="0,0,0,8" Visibility="Collapsed">
+                    <TextBlock Text="Tu nombre en la radio:" FontSize="13" Margin="0,0,0,4"/>
+                    <TextBox x:Name="CajaNombre" Style="{StaticResource CajaTexto}" MaxLength="40"
+                             AutomationProperties.Name="Nombre" KeyDown="Caja_KeyDown"/>
+                </StackPanel>
+                <StackPanel x:Name="FilaClave">
+                    <TextBlock x:Name="EtiquetaClave" FontSize="13" Margin="0,0,0,4" Visibility="Collapsed"/>
+                    <PasswordBox x:Name="CajaContrasena" Style="{StaticResource CajaClave}"
+                                 AutomationProperties.Name="Contraseña" KeyDown="Caja_KeyDown"/>
+                </StackPanel>
+            </StackPanel>
 
             <!-- Botones de pregunta -->
             <StackPanel x:Name="Botones" Grid.Row="4" Orientation="Horizontal" Margin="0,6,0,10" Visibility="Collapsed"/>
@@ -61,8 +73,12 @@
                 </Border>
                 <Grid Margin="0,6,0,0">
                     <TextBlock x:Name="TextoDetalle" FontSize="11" Foreground="{StaticResource TextoSuave}"/>
-                    <Button x:Name="EnlaceDetalles" Content="Detalles" Style="{StaticResource Enlace}" HorizontalAlignment="Right"
-                            Visibility="Collapsed" AutomationProperties.Name="Detalles" Click="Detalles_Click"/>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                        <Button x:Name="EnlaceAjustes" Content="Ajustes" Style="{StaticResource Enlace}" Margin="0,0,14,0"
+                                AutomationProperties.Name="Ajustes" Click="Ajustes_Click"/>
+                        <Button x:Name="EnlaceDetalles" Content="Detalles" Style="{StaticResource Enlace}"
+                                Visibility="Collapsed" AutomationProperties.Name="Detalles" Click="Detalles_Click"/>
+                    </StackPanel>
                 </Grid>
             </StackPanel>
         </Grid>
