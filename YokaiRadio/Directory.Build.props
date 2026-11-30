@@ -1,0 +1,12 @@
+<Project>
+  <!-- bin/obj/publish fuera de OneDrive, en la misma raiz temporal que tools\temporales.ps1:
+       1) variable SCRADIO_TEMP  2) G:\Claude\SC-Radio si existe G:\Claude  3) %LOCALAPPDATA%\SC-Radio-temp -->
+  <PropertyGroup>
+    <RaizTemporal Condition="'$(SCRADIO_TEMP)' != ''">$(SCRADIO_TEMP)</RaizTemporal>
+    <RaizTemporal Condition="'$(RaizTemporal)' == '' And Exists('G:\Claude')">G:\Claude\SC-Radio</RaizTemporal>
+    <RaizTemporal Condition="'$(RaizTemporal)' == ''">$(LOCALAPPDATA)\SC-Radio-temp</RaizTemporal>
+    <BaseIntermediateOutputPath>$(RaizTemporal)\YokaiRadio\obj\$(MSBuildProjectName)\</BaseIntermediateOutputPath>
+    <BaseOutputPath>$(RaizTemporal)\YokaiRadio\bin\$(MSBuildProjectName)\</BaseOutputPath>
+    <PublishDir>$(RaizTemporal)\YokaiRadio\publish\</PublishDir>
+  </PropertyGroup>
+</Project>

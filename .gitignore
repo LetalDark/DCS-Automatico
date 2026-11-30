@@ -1,0 +1,5 @@
+# Builds y restos de prueba (los builds van fuera de OneDrive, ver YokaiRadio/Directory.Build.props)
+bin/
+obj/
+*.user
+launcher-log*.txt
