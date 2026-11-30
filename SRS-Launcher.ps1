@@ -3,8 +3,6 @@
 # -Reinstalar: fuerza descargar y reinstalar SRS aunque ya este en la ultima version (reparar / probar).
 # -SinAutoConexion: abre SRS sin conectar al servidor, EAM ni panel AWACS (como antes).
 # -CambiarContrasenaEAM: olvida la contrasena EAM guardada y la vuelve a pedir.
-# Primer paso visible: actualizar el launcher (SRS-Launcher.cmd y, segun canal.txt, el .exe); despues el flujo de la radio.
-# Antes de todo, segun canal.txt del repo (ps1 | exe | exe-accesos) puede pasar el control a YokaiRadio.exe (ver MIGRACION AL LAUNCHER .EXE).
 param([switch]$Reinstalar, [switch]$SinAutoConexion, [switch]$CambiarContrasenaEAM)
 
 # === CONFIGURACION GLOBAL (antes de cualquier descarga) ===
@@ -22,432 +20,37 @@ try {
 # Sus versiones son "<version oficial>-sc.<N>", por ejemplo 2.4.1.0-sc.1.
 $SrsRepo = "LetalDark/DCS-SimpleRadioStandalone"
 
-# === MIGRACION AL LAUNCHER .EXE (YokaiRadio.exe) ===
-# canal.txt (rama main del repo) es el interruptor: "ps1" = todo como siempre; "exe" = se instala y se usa
-# %LOCALAPPDATA%\Yokai Radio\YokaiRadio.exe sin tocar los accesos directos; "exe-accesos" = ademas se cambian los accesos
-# directos para que apunten al exe: solo el "SRS Yokai Radio.lnk" del escritorio y un "Yokai Radio.lnk" nuevo en el menu Inicio del usuario
-# (nunca se tocan los anclados de la barra de tareas ni del menu Inicio). Sin red o con un canal.txt ilegible = ps1.
-# Cualquier fallo (sin hash, descarga, hash malo, el exe no arranca...) = el flujo de siempre de este script.
-# El exe se baja de una release FIJA (no latest) y se comprueba con este SHA-256; despues el propio exe se actualiza solo.
-$CanalUrl  = "https://raw.githubusercontent.com/LetalDark/DCS-Automatico/refs/heads/main/canal.txt"
-$ExeUrl    = "https://github.com/LetalDark/DCS-Automatico/releases/download/launcher-v1.0.0/YokaiRadio.exe"
-# SHA-256 de YokaiRadio.exe en la release launcher-v1.0.0 (el de su archivo YokaiRadio.exe.sha256). Mientras no sea un hash
-# de 64 caracteres hexadecimales la migracion queda desactivada (se sigue con el flujo de siempre).
-$ExeSha256 = "PENDIENTE-HASH-DE-LA-RELEASE-launcher-v1.0.0"
-
-# SRS-Launcher.cmd (lo que abre el acceso directo) se actualiza desde aqui, como PRIMER paso (ver Update-LauncherCmd).
-$CmdUrl    = "https://raw.githubusercontent.com/LetalDark/DCS-Automatico/refs/heads/main/SRS-Launcher.cmd"
-
-# "ps1" | "exe" | "exe-accesos" a partir del texto de canal.txt: primera linea con texto (sin vacias ni '#'), sin espacios ni BOM,
-# sin distinguir mayusculas. Cualquier otra cosa = $null. Igual que Canales.Parsear del exe.
-function ConvertTo-Canal([string]$Texto) {
-    if ($null -eq $Texto) { return $null }
-    foreach ($cruda in ($Texto -split "`n")) {
-        $linea = $cruda.Trim().TrimStart([char]0xFEFF).Trim()
-        if ($linea.Length -eq 0 -or $linea.StartsWith('#')) { continue }
-        $v = $linea.ToLowerInvariant()
-        if ($v -eq 'ps1' -or $v -eq 'exe' -or $v -eq 'exe-accesos') { return $v }
-        return $null
-    }
-    return $null
-}
-
-# Lee canal.txt (por defecto de GitHub; $Fuente = archivo o URL, solo para pruebas). $null = no se pudo leer o no se entiende.
-function Get-CanalLauncher([string]$Fuente = '') {
+# === FUNCION COMPACTA: Auto-actualizar SRS-Launcher.cmd ===
+function Update-RadioBat {
+    $BatUrl = "https://github.com/LetalDark/DCS-Automatico/raw/refs/heads/main/SRS-Launcher.cmd"
+    $BatPath = Join-Path (Split-Path $PSCommandPath -Parent) "SRS-Launcher.cmd"
+    Write-Host "[AUTO-UPDATE] Comprobando SRS-Launcher.cmd..." -ForegroundColor Cyan
+    $tempFile = Join-Path $env:TEMP "SRS-Launcher.cmd.new"
     try {
-        if ($Fuente -and $Fuente -notmatch '^https?://') {
-            if (-not (Test-Path -LiteralPath $Fuente)) { return $null }
-            return (ConvertTo-Canal ([System.IO.File]::ReadAllText($Fuente)))
+        Write-Host "[DEBUG] Descargando ultima version de SRS-Launcher.cmd" -ForegroundColor Gray
+        Invoke-WebRequest -Uri $BatUrl -OutFile $tempFile -UseBasicParsing -TimeoutSec 15 -ErrorAction Stop
+        $needsUpdate = $true
+        if (Test-Path $BatPath) {
+            Write-Host "[DEBUG] Comparando contenido con version local..." -ForegroundColor Gray
+            $tempContent = Get-Content $tempFile -Raw
+            $localContent = Get-Content $BatPath -Raw
+            if ($tempContent.Trim() -eq $localContent.Trim()) {
+                $needsUpdate = $false
+            }
         }
-        $url = $Fuente
-        if (-not $url) { $url = $script:CanalUrl }
-        $r = Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 8 -ErrorAction Stop
-        return (ConvertTo-Canal ([string]$r.Content))
-    } catch {
-        return $null
-    }
-}
-
-# El exe necesita el runtime de escritorio de .NET 10 (el mismo que SC-Radio). Sin el, el exe no arranca y Windows muestra un aviso:
-# mejor no probarlo. $Raices = carpetas "dotnet" donde mirar (por defecto DOTNET_ROOT y Program Files).
-function Test-RuntimeDesktop10([string[]]$Raices = @()) {
-    if ($Raices.Count -eq 0) {
-        $pf = $env:ProgramW6432
-        if (-not $pf) { $pf = $env:ProgramFiles }
-        $Raices = @($env:DOTNET_ROOT, (Join-Path $pf 'dotnet')) | Where-Object { $_ }
-    }
-    foreach ($r in $Raices) {
-        $d = Join-Path $r 'shared\Microsoft.WindowsDesktop.App'
-        if (Test-Path -LiteralPath $d) {
-            $hay = Get-ChildItem -LiteralPath $d -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -like '10.*' }
-            if ($hay) { return $true }
-        }
-    }
-    return $false
-}
-
-# YokaiRadio.exe --comprobar: sale con 0 sin abrir ventana. Si tarda mas de $SegundosMax (por ejemplo un aviso de Windows
-# esperando a que lo cierren) se cierra ESE proceso y cuenta como fallo.
-function Test-ExeLauncher([string]$Exe, [int]$SegundosMax = 15) {
-    $p = $null
-    try {
-        $psi = New-Object System.Diagnostics.ProcessStartInfo
-        $psi.FileName = $Exe
-        $psi.Arguments = '--comprobar'
-        $psi.WorkingDirectory = Split-Path $Exe -Parent
-        $psi.UseShellExecute = $false
-        $psi.CreateNoWindow = $true
-        $p = [System.Diagnostics.Process]::Start($psi)
-        if (-not $p.WaitForExit($SegundosMax * 1000)) {
-            try { $p.Kill() } catch { }
-            return $false
-        }
-        return ($p.ExitCode -eq 0)
-    } catch {
-        return $false
-    } finally {
-        if ($p) { $p.Dispose() }
-    }
-}
-
-# Baja el exe de $Fuente (URL o archivo local para pruebas) a "<exe>.part", comprueba el SHA-256, lo mueve, lo comprueba con
-# --comprobar y vuelve a mirar a los 2 s (un antivirus puede borrarlo o cambiarlo justo despues de la primera ejecucion).
-# $true = instalado y verificado. Cualquier fallo deja la carpeta sin exe a medias y devuelve $false.
-function Install-ExeLauncher([string]$Exe, [string]$Fuente, [string]$Sha256) {
-    if ($Sha256 -notmatch '^[0-9a-fA-F]{64}$') {
-        Write-Host "[DEBUG] Migracion al exe desactivada: el hash de la release aun no esta fijado en este script" -ForegroundColor Gray
-        return $false
-    }
-    $part = "$Exe.part"
-    try {
-        $null = New-Item -ItemType Directory -Path (Split-Path $Exe -Parent) -Force -ErrorAction Stop
-        Remove-Item -LiteralPath $part -Force -ErrorAction SilentlyContinue
-        Write-Host "[DEBUG] Instalando YokaiRadio.exe desde $Fuente" -ForegroundColor Gray
-        if ($Fuente -match '^https?://') {
-            Invoke-WebRequest -Uri $Fuente -OutFile $part -UseBasicParsing -TimeoutSec 120 -ErrorAction Stop
+        if ($needsUpdate) {
+            Write-Host "[INFO] Actualizando SRS-Launcher.cmd..." -ForegroundColor Yellow
+            Copy-Item $tempFile $BatPath -Force
+            Write-Host "[OK] SRS-Launcher.cmd actualizado correctamente" -ForegroundColor Green
         } else {
-            Copy-Item -LiteralPath $Fuente -Destination $part -Force -ErrorAction Stop
+            Write-Host "[OK] SRS-Launcher.cmd ya esta al dia" -ForegroundColor Gray
         }
-        if ((Get-FileHash -LiteralPath $part -Algorithm SHA256).Hash -ne $Sha256) {
-            Write-Host "[ERROR] YokaiRadio.exe descargado no coincide con el hash esperado: no se instala" -ForegroundColor Red
-            Remove-Item -LiteralPath $part -Force -ErrorAction SilentlyContinue
-            return $false
-        }
-        Move-Item -LiteralPath $part -Destination $Exe -Force -ErrorAction Stop
-        Unblock-File -LiteralPath $Exe -ErrorAction SilentlyContinue
-        if (-not (Test-ExeLauncher $Exe)) {
-            Write-Host "[ERROR] YokaiRadio.exe no pasa --comprobar en este PC" -ForegroundColor Red
-            Remove-Item -LiteralPath $Exe -Force -ErrorAction SilentlyContinue
-            return $false
-        }
-        Start-Sleep -Seconds 2
-        if ((-not (Test-Path -LiteralPath $Exe)) -or ((Get-FileHash -LiteralPath $Exe -Algorithm SHA256).Hash -ne $Sha256)) {
-            Write-Host "[ERROR] YokaiRadio.exe ha desaparecido o cambiado tras instalarlo (antivirus?)" -ForegroundColor Red
-            Remove-Item -LiteralPath $Exe -Force -ErrorAction SilentlyContinue
-            return $false
-        }
-        return $true
-    } catch {
-        Write-Host "[ERROR] No se pudo instalar YokaiRadio.exe: $($_.Exception.Message)" -ForegroundColor Red
-        Remove-Item -LiteralPath $part -Force -ErrorAction SilentlyContinue
-        return $false
-    }
-}
-
-# Lanza el exe con los mismos argumentos y espera 2 s: si se ha cerrado con error (se ha caido al arrancar) devuelve $false y el
-# script sigue con el flujo de siempre. Si sigue abierto, o ha salido con 0 (por ejemplo se ha actualizado y relanzado), $true.
-function Start-ExeLauncher([string]$Exe, [string[]]$Argumentos = @()) {
-    try {
-        $psi = New-Object System.Diagnostics.ProcessStartInfo
-        $psi.FileName = $Exe
-        $psi.Arguments = ($Argumentos -join ' ')
-        $psi.WorkingDirectory = Split-Path $Exe -Parent
-        $psi.UseShellExecute = $true
-        $p = [System.Diagnostics.Process]::Start($psi)
-        if ($p) {
-            if ($p.WaitForExit(2000) -and $p.ExitCode -ne 0) {
-                Write-Host "[ERROR] YokaiRadio.exe se cerro con el codigo $($p.ExitCode)" -ForegroundColor Red
-                return $false
-            }
-        }
-        return $true
-    } catch {
-        Write-Host "[ERROR] No se pudo lanzar YokaiRadio.exe: $($_.Exception.Message)" -ForegroundColor Red
-        return $false
-    }
-}
-
-# --- Accesos directos (solo con canal exe-accesos) ---
-
-# Carpetas de los accesos. $Raiz (solo pruebas) = carpeta con Escritorio\ e Inicio\ en lugar de las reales.
-function Get-RutasAccesos([string]$Raiz = '') {
-    if ($Raiz) {
-        return @{ Escritorio = (Join-Path $Raiz 'Escritorio'); Inicio = (Join-Path $Raiz 'Inicio') }
-    }
-    return @{
-        Escritorio = [Environment]::GetFolderPath('Desktop')
-        Inicio     = [Environment]::GetFolderPath('Programs')
-    }
-}
-
-function Read-Enlace($Shell, [string]$Ruta) {
-    try {
-        $l = $Shell.CreateShortcut($Ruta)
-        return [pscustomobject]@{
-            Ruta = $Ruta; Objetivo = [string]$l.TargetPath; Argumentos = [string]$l.Arguments; DirTrabajo = [string]$l.WorkingDirectory
-            Icono = [string]$l.IconLocation; Ventana = [int]$l.WindowStyle; Creado = $false
-        }
-    } catch {
-        return $null
-    }
-}
-
-function Write-Enlace($Shell, [string]$Ruta, $Datos) {
-    $l = $Shell.CreateShortcut($Ruta)
-    $l.TargetPath = $Datos.Objetivo
-    $l.Arguments = $Datos.Argumentos
-    $l.WorkingDirectory = $Datos.DirTrabajo
-    if ($Datos.Icono) { $l.IconLocation = $Datos.Icono }
-    $l.WindowStyle = [int]$Datos.Ventana
-    $l.Save()
-}
-
-function Get-NombreObjetivo([string]$Objetivo) {
-    if ([string]::IsNullOrWhiteSpace($Objetivo)) { return '' }
-    return (Split-Path $Objetivo -Leaf)
-}
-
-function Write-ManifiestoAccesos([string]$Ruta, $Entradas) {
-    $lista = @($Entradas | ForEach-Object {
-        [pscustomobject]@{
-            Ruta = [string]$_.Ruta; Objetivo = [string]$_.Objetivo; Argumentos = [string]$_.Argumentos; DirTrabajo = [string]$_.DirTrabajo
-            Icono = [string]$_.Icono; Ventana = [int]$_.Ventana; Creado = [bool]$_.Creado
-        }
-    })
-    $json = ConvertTo-Json -InputObject ([pscustomobject]@{ Accesos = $lista }) -Depth 4
-    [System.IO.File]::WriteAllText($Ruta, $json, (New-Object System.Text.UTF8Encoding($false)))
-}
-
-# Cambia al exe el acceso "SRS Yokai Radio.lnk" del escritorio (el mismo que reescribe Create-DesktopShortcut) si apunta a
-# SRS-Launcher.cmd o Radio.bat (mismo icono; si no tenia uno propio, el del exe) y crea "Yokai Radio.lnk" en el menu Inicio del
-# usuario si no existe. Nada mas: ni otros accesos del menu Inicio ni los anclados de la barra de tareas.
-# Apunta en accesos.json (junto al exe) como era cada uno, para poder devolverlo. Idempotente: lo que ya apunta al exe no se toca.
-function Set-AccesosHaciaExe([string]$Exe, [string]$Raiz = '') {
-    $carpetaExe = Split-Path $Exe -Parent
-    $manifiesto = Join-Path $carpetaExe 'accesos.json'
-    $rutas = Get-RutasAccesos $Raiz
-    $shell = New-Object -ComObject WScript.Shell
-
-    $entradas = @{}
-    if (Test-Path -LiteralPath $manifiesto) {
-        try {
-            $previo = [System.IO.File]::ReadAllText($manifiesto) | ConvertFrom-Json
-            foreach ($a in @($previo.Accesos)) { if ($a.Ruta) { $entradas[([string]$a.Ruta).ToLowerInvariant()] = $a } }
-        } catch { }
-    }
-
-    $cambiados = 0
-
-    # 1. Escritorio
-    $desk = Join-Path $rutas.Escritorio 'SRS Yokai Radio.lnk'
-    if (Test-Path -LiteralPath $desk) {
-        $e = Read-Enlace $shell $desk
-        if ($e) {
-            $nombre = Get-NombreObjetivo $e.Objetivo
-            if ($nombre -ieq 'SRS-Launcher.cmd' -or $nombre -ieq 'Radio.bat') {
-                $icono = $e.Icono
-                if ((-not $icono) -or ($icono -match '^\s*,')) { $icono = "$Exe,0" }
-                try {
-                    Write-Enlace $shell $desk ([pscustomobject]@{ Objetivo = $Exe; Argumentos = ''; DirTrabajo = $carpetaExe; Icono = $icono; Ventana = 1 })
-                    $entradas[$desk.ToLowerInvariant()] = $e
-                    $cambiados++
-                    Write-Host "[DEBUG] Acceso del escritorio cambiado al exe: $desk" -ForegroundColor Gray
-                } catch {
-                    Write-Host "[ERROR] No se pudo cambiar el acceso $desk : $($_.Exception.Message)" -ForegroundColor Red
-                }
-            }
-        }
-    }
-
-    # 2. Menu Inicio del usuario: uno nuevo, solo si no existe ya
-    if (Test-Path -LiteralPath $rutas.Inicio) {
-        $nuevo = Join-Path $rutas.Inicio 'Yokai Radio.lnk'
-        if (-not (Test-Path -LiteralPath $nuevo)) {
-            try {
-                Write-Enlace $shell $nuevo ([pscustomobject]@{ Objetivo = $Exe; Argumentos = ''; DirTrabajo = $carpetaExe; Icono = "$Exe,0"; Ventana = 1 })
-                $entradas[$nuevo.ToLowerInvariant()] = [pscustomobject]@{ Ruta = $nuevo; Objetivo = $Exe; Argumentos = ''; DirTrabajo = $carpetaExe; Icono = "$Exe,0"; Ventana = 1; Creado = $true }
-                $cambiados++
-                Write-Host "[DEBUG] Acceso creado en el menu Inicio: $nuevo" -ForegroundColor Gray
-            } catch {
-                Write-Host "[ERROR] No se pudo crear el acceso del menu Inicio: $($_.Exception.Message)" -ForegroundColor Red
-            }
-        }
-    }
-
-    if ($cambiados -gt 0) { Write-ManifiestoAccesos $manifiesto @($entradas.Values) }
-}
-
-# Vuelta atras: devuelve los accesos de accesos.json a como eran (solo los que siguen apuntando al exe) y borra el manifiesto.
-# Con algun fallo el manifiesto se queda para reintentar.
-function Restore-AccesosDesdeManifiesto([string]$CarpetaExe) {
-    $manifiesto = Join-Path $CarpetaExe 'accesos.json'
-    if (-not (Test-Path -LiteralPath $manifiesto)) { return }
-    try {
-        $m = [System.IO.File]::ReadAllText($manifiesto) | ConvertFrom-Json
-        $shell = New-Object -ComObject WScript.Shell
-        $fallos = 0
-        foreach ($a in @($m.Accesos)) {
-            try {
-                if ((-not $a.Ruta) -or (-not (Test-Path -LiteralPath $a.Ruta))) { continue }
-                $actual = Read-Enlace $shell $a.Ruta
-                if ((-not $actual) -or ((Get-NombreObjetivo $actual.Objetivo) -ine 'YokaiRadio.exe')) { continue }
-                if ($a.Creado) {
-                    Remove-Item -LiteralPath $a.Ruta -Force -ErrorAction Stop
-                } else {
-                    Write-Enlace $shell $a.Ruta $a
-                }
-                Write-Host "[DEBUG] Acceso devuelto: $($a.Ruta)" -ForegroundColor Gray
-            } catch {
-                $fallos++
-                Write-Host "[ERROR] No se pudo devolver el acceso $($a.Ruta): $($_.Exception.Message)" -ForegroundColor Red
-            }
-        }
-        if ($fallos -eq 0) { Remove-Item -LiteralPath $manifiesto -Force -ErrorAction SilentlyContinue }
-    } catch {
-        Write-Host "[ERROR] No se pudo leer accesos.json: $($_.Exception.Message)" -ForegroundColor Red
-    }
-}
-
-# Paso previo de todo el script. $true = el exe ha tomado el control y este script debe terminar. $false = seguir con el flujo de
-# siempre (canal ps1, sin red, o cualquier fallo). Los parametros de abajo existen solo para probar sin tocar nada real.
-function Invoke-MigracionExe {
-    param(
-        [string[]]$ArgumentosExe = @(),
-        [string]$FuenteCanal = '',  # pruebas: archivo o URL de canal.txt
-        [string]$FuenteExe = '',    # pruebas: archivo local o URL del exe
-        [string]$Sha256 = '',       # pruebas
-        [string]$CarpetaExe = '',   # pruebas: en lugar de %LOCALAPPDATA%\Yokai Radio
-        [string]$RaizAccesos = ''   # pruebas: carpeta con Escritorio\ e Inicio\
-    )
-    if (-not $CarpetaExe) { $CarpetaExe = Join-Path $env:LOCALAPPDATA 'Yokai Radio' }
-    if (-not $FuenteExe) { $FuenteExe = $script:ExeUrl }
-    if (-not $Sha256) { $Sha256 = $script:ExeSha256 }
-
-    # Lo ha lanzado el exe al volver a ps1: no se le devuelve el control (evita un bucle si canal.txt cambia entre medias).
-    if ($env:YOKAI_SIN_EXE -eq '1') {
-        Write-Host "[DEBUG] Lanzado desde el exe al volver a ps1: sin migracion" -ForegroundColor Gray
-        return $false
-    }
-
-    $leido = Get-CanalLauncher $FuenteCanal
-    $canal = $leido
-    if (-not $canal) {
-        $canal = 'ps1'
-        Write-Host "[DEBUG] canal.txt no se pudo leer: se usa ps1" -ForegroundColor Gray
-    }
-    Write-Host "[DEBUG] Canal del launcher: $canal" -ForegroundColor Gray
-
-    if ($canal -eq 'ps1') {
-        # Solo con un "ps1" leido de verdad (un corte de red no debe deshacer nada).
-        if ($leido) { $null = Restore-AccesosDesdeManifiesto $CarpetaExe }
-        return $false
-    }
-
-    $exe = Join-Path $CarpetaExe 'YokaiRadio.exe'
-    if (-not (Test-RuntimeDesktop10)) {
-        Write-Host "[DEBUG] Falta el runtime de escritorio de .NET 10: se sigue con el flujo de siempre" -ForegroundColor Gray
-        return $false
-    }
-
-    $listo = $false
-    if (Test-Path -LiteralPath $exe) {
-        if (Test-ExeLauncher $exe) {
-            $listo = $true
-        } else {
-            Write-Host "[DEBUG] El YokaiRadio.exe instalado no pasa --comprobar: se vuelve a instalar" -ForegroundColor Gray
-        }
-    }
-    if (-not $listo) { $listo = Install-ExeLauncher $exe $FuenteExe $Sha256 }
-    if (-not $listo) {
-        Write-Host "[DEBUG] No se pudo preparar YokaiRadio.exe: se sigue con el flujo de siempre" -ForegroundColor Gray
-        return $false
-    }
-
-    Write-Host "[DEBUG] Abriendo YokaiRadio.exe" -ForegroundColor Gray
-    if (-not (Start-ExeLauncher $exe $ArgumentosExe)) {
-        Write-Host "[DEBUG] YokaiRadio.exe no arranca bien: se sigue con el flujo de siempre" -ForegroundColor Gray
-        return $false
-    }
-
-    # Los accesos se cambian solo cuando el exe ya ha arrancado bien.
-    if ($canal -eq 'exe-accesos') {
-        try { $null = Set-AccesosHaciaExe $exe $RaizAccesos }
-        catch { Write-Host "[ERROR] No se pudieron cambiar los accesos: $($_.Exception.Message)" -ForegroundColor Red }
-    }
-    return $true
-}
-
-# === ACTUALIZAR SRS-Launcher.cmd (primer paso visible del script) ===
-# El .cmd que nos lanza sigue abierto mientras corremos: al terminar este PowerShell, cmd.exe vuelve a leer el archivo por la
-# posicion en la que se quedo, asi que reescribirlo mal ejecutaria lineas sueltas. Defensas (probadas con cmd real, ver guides/launcher.md):
-#  - el .cmd nuevo lleva "exit /b" dentro del bloque if (cmd analiza el bloque entero antes de ejecutarlo: despues ya no lee mas del archivo);
-#  - el unico .cmd anterior (1226 bytes) seguiria leyendo a partir del byte 1226: el nuevo no pasa de esos bytes, asi que ahi ya no hay nada;
-#  - se baja a un archivo temporal de la misma carpeta, se comprueba y se sustituye de golpe (nunca queda un .cmd a medias).
-# Se actualiza el .cmd que lleva el nombre de este script (SRS-Launcher.ps1 -> SRS-Launcher.cmd). Si no existe no se crea.
-# Devuelve Estado = Actualizado | AlDia | Omitido | Error. $Cmd y $Fuente (archivo o URL) existen solo para pruebas.
-function Update-LauncherCmd {
-    param([string]$Cmd = '', [string]$Fuente = '')
-    if (-not $Cmd) {
-        if (-not $PSCommandPath) { return [pscustomobject]@{ Estado = 'Omitido'; Detalle = 'sin ruta de script' } }
-        $Cmd = [System.IO.Path]::ChangeExtension($PSCommandPath, '.cmd')
-    }
-    if (-not $Fuente) { $Fuente = $script:CmdUrl }
-    $nombre = Split-Path $Cmd -Leaf
-    if (-not (Test-Path -LiteralPath $Cmd)) {
-        Write-Host "  No hay $nombre junto al script: no se toca nada." -ForegroundColor Gray
-        return [pscustomobject]@{ Estado = 'Omitido'; Detalle = "no existe $nombre" }
-    }
-    Write-Host "  Comprobando $nombre..." -ForegroundColor Gray
-    $nuevo = $Cmd + '.new'
-    try {
-        if ($Fuente -match '^https?://') {
-            Invoke-WebRequest -Uri $Fuente -OutFile $nuevo -UseBasicParsing -TimeoutSec 15 -ErrorAction Stop
-        } else {
-            Copy-Item -LiteralPath $Fuente -Destination $nuevo -Force -ErrorAction Stop
-        }
-        $bytesNuevo = [System.IO.File]::ReadAllBytes($nuevo)
-        # Lo bajado tiene que parecer el .cmd (no una pagina de error ni un archivo a medias).
-        $ini = 0
-        if ($bytesNuevo.Length -ge 3 -and $bytesNuevo[0] -eq 0xEF -and $bytesNuevo[1] -eq 0xBB -and $bytesNuevo[2] -eq 0xBF) { $ini = 3 }
-        $texto = [System.Text.Encoding]::ASCII.GetString($bytesNuevo, $ini, $bytesNuevo.Length - $ini)
-        if ($bytesNuevo.Length -lt 200 -or $bytesNuevo.Length -gt 20000 -or $texto -notmatch '(?i)^@echo off' -or $texto -notmatch 'SRS-Launcher\.ps1') {
-            throw "lo descargado no parece un SRS-Launcher.cmd ($($bytesNuevo.Length) bytes)"
-        }
-        $bytesLocal = [System.IO.File]::ReadAllBytes($Cmd)
-        $igual = ($bytesLocal.Length -eq $bytesNuevo.Length)
-        if ($igual) {
-            for ($i = 0; $i -lt $bytesLocal.Length; $i++) {
-                if ($bytesLocal[$i] -ne $bytesNuevo[$i]) { $igual = $false; break }
-            }
-        }
-        if ($igual) {
-            Write-Host "  $nombre ya esta al dia." -ForegroundColor Gray
-            return [pscustomobject]@{ Estado = 'AlDia'; Detalle = $nombre }
-        }
-        Write-Host "  Hay una version nueva de ${nombre}: actualizando..." -ForegroundColor Yellow
-        for ($intento = 1; $intento -le 3; $intento++) {
-            try { [System.IO.File]::Replace($nuevo, $Cmd, [NullString]::Value); break }
-            catch { if ($intento -eq 3) { throw }; Start-Sleep -Milliseconds 400 }
-        }
-        Write-Host "  $nombre actualizado." -ForegroundColor Green
-        return [pscustomobject]@{ Estado = 'Actualizado'; Detalle = $nombre }
     }
     catch {
-        Write-Host "  [AVISO] No se pudo actualizar ${nombre}: $($_.Exception.Message)" -ForegroundColor Yellow
-        return [pscustomobject]@{ Estado = 'Error'; Detalle = $_.Exception.Message }
+        Write-Host "[ERROR] No se pudo actualizar SRS-Launcher.cmd: $($_.Exception.Message)" -ForegroundColor Red
     }
     finally {
-        Remove-Item -LiteralPath $nuevo -Force -ErrorAction SilentlyContinue
+        Remove-Item $tempFile -Force -ErrorAction SilentlyContinue
     }
 }
 
@@ -1317,27 +920,8 @@ function Start-SRSAutoConnect {
 
 # ====================== INICIO DEL SCRIPT ======================
 
-# PRIMER paso visible, antes de nada de la radio: actualizar el launcher.
-#  (a) SRS-Launcher.cmd (sin el bug de lineas sueltas: ver Update-LauncherCmd).
-#  (b) Migracion al launcher .exe (canal.txt): si el exe toma el control, este script termina aqui.
-Write-Host "[AUTO-UPDATE] Actualizando launcher..." -ForegroundColor Cyan
-$resCmd = Update-LauncherCmd
-$argsExe = @()
-if ($Reinstalar) { $argsExe += '-Reinstalar' }
-if ($SinAutoConexion) { $argsExe += '-SinAutoConexion' }
-if ($CambiarContrasenaEAM) { $argsExe += '-CambiarContrasenaEAM' }
-if ((Invoke-MigracionExe -ArgumentosExe $argsExe) -eq $true) {
-    Write-Host "[OK] Launcher al dia: se abre Yokai Radio" -ForegroundColor Green
-    exit
-}
-if ($resCmd.Estado -eq 'Error') {
-    Write-Host "[AVISO] Launcher sin comprobar: se sigue con la version que hay" -ForegroundColor Yellow
-} elseif ($resCmd.Estado -eq 'Actualizado') {
-    Write-Host "[OK] Launcher al dia ($($resCmd.Detalle) actualizado)" -ForegroundColor Green
-} else {
-    Write-Host "[OK] Launcher al dia" -ForegroundColor Green
-}
-Write-Host ""
+# Actualizar el launcher antes de continuar
+Update-RadioBat
 
 Write-Host "[DEBUG] === INICIO DEL SCRIPT PRINCIPAL ===" -ForegroundColor Gray
 Write-Host "[DEBUG] Usando carpeta completa en AppData: $env:LOCALAPPDATA\DCS-SimpleRadio-Standalone" -ForegroundColor Gray
