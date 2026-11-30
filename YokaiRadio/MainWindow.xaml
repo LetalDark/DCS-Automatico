@@ -8,6 +8,7 @@
         FontFamily="Segoe UI, Segoe UI Symbol" Foreground="{StaticResource Texto}"
         UseLayoutRounding="True" MouseLeftButtonDown="Ventana_MouseLeftButtonDown">
     <Border BorderBrush="{StaticResource Borde}" BorderThickness="1">
+      <Grid>
         <Grid Margin="24,20,24,16">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/>
@@ -61,5 +62,10 @@
                 </Grid>
             </StackPanel>
         </Grid>
+
+        <!-- Cerrar: pequeña y discreta; se desactiva mientras se extrae SC-Radio -->
+        <Button x:Name="BotonCerrar" Style="{StaticResource BotonCerrar}" HorizontalAlignment="Right" VerticalAlignment="Top"
+                Margin="0,5,5,0" AutomationProperties.Name="Cerrar" Click="Cerrar_Click"/>
+      </Grid>
     </Border>
 </Window>

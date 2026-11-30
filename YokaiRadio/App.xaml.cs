@@ -21,7 +21,7 @@ public partial class App : Application
 
         DispatcherUnhandledException += (_, args) =>
         {
-            Registro.Error($"Excepcion no controlada: {args.Exception}");
+            Registro.Error($"Excepción no controlada: {args.Exception}");
             args.Handled = true;
         };
 

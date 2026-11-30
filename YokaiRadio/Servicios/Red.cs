@@ -39,8 +39,8 @@ public static class Red
             respuesta.EnsureSuccessStatusCode();
             var final = respuesta.RequestMessage?.RequestUri;
             var version = Versiones.ParsearVersionDeUri(final);
-            if (version is null) throw new InvalidOperationException($"No se pudo leer la version de la URL final: {final}");
-            Registro.Info($"Ultima version en GitHub: {version}");
+            if (version is null) throw new InvalidOperationException($"No se pudo leer la versión de la URL final: {final}");
+            Registro.Info($"Última versión en GitHub: {version}");
             return new UltimaVersion(true, version, null);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -49,7 +49,7 @@ public static class Red
         }
         catch (Exception ex)
         {
-            Registro.Error($"No se pudo obtener la version de GitHub: {ex.Message}");
+            Registro.Error($"No se pudo obtener la versión de GitHub: {ex.Message}");
             return new UltimaVersion(false, null, ex.Message);
         }
     }
@@ -92,7 +92,7 @@ public static class Red
                     }
                     catch (OperationCanceledException) when (!ct.IsCancellationRequested)
                     {
-                        throw new TimeoutException("La descarga se quedo sin datos durante 30 segundos.");
+                        throw new TimeoutException("La descarga se quedó sin datos durante 30 segundos.");
                     }
                     if (leidos == 0) break;
                     await salida.WriteAsync(buffer.AsMemory(0, leidos), ct).ConfigureAwait(false);
@@ -124,6 +124,64 @@ public static class Red
         {
             TryBorrar(parcial);
             Registro.Error($"Error al descargar: {ex.Message}");
+            return new ResultadoDescarga(false, null, ex.Message);
+        }
+    }
+
+    /// <summary>Una llamada a la API de GitHub (sin autenticar), 15 s como el ps1. Nunca lanza salvo si se cancela desde fuera.</summary>
+    public static async Task<RespuestaApi> ConsultarApiAsync(string url, CancellationToken ct)
+    {
+        try
+        {
+            using var limite = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            limite.CancelAfter(TimeSpan.FromSeconds(15));
+            using var respuesta = await Http.GetAsync(url, limite.Token).ConfigureAwait(false);
+            var texto = await respuesta.Content.ReadAsStringAsync(limite.Token).ConfigureAwait(false);
+            var estado = (int)respuesta.StatusCode;
+            return new RespuestaApi(estado, texto, respuesta.IsSuccessStatusCode ? null : $"HTTP {estado} {respuesta.ReasonPhrase}");
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            return new RespuestaApi(null, null, "tiempo de espera agotado (15 s)");
+        }
+        catch (Exception ex)
+        {
+            return new RespuestaApi(null, null, ex.Message);
+        }
+    }
+
+    /// <summary>Descarga un archivo pequeño (máximo 30 s, como el ps1) a "destino.part" y lo renombra al terminar.</summary>
+    public static async Task<ResultadoDescarga> DescargarArchivoAsync(string url, string destino, CancellationToken ct)
+    {
+        var parcial = destino + ".part";
+        try
+        {
+            using var limite = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            limite.CancelAfter(TimeSpan.FromSeconds(30));
+            using var respuesta = await Http.GetAsync(url, limite.Token).ConfigureAwait(false);
+            respuesta.EnsureSuccessStatusCode();
+            var bytes = await respuesta.Content.ReadAsByteArrayAsync(limite.Token).ConfigureAwait(false);
+            await File.WriteAllBytesAsync(parcial, bytes, ct).ConfigureAwait(false);
+            File.Move(parcial, destino, overwrite: true);
+            return new ResultadoDescarga(true, destino, null);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            TryBorrar(parcial);
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            TryBorrar(parcial);
+            return new ResultadoDescarga(false, null, "tiempo de espera agotado (30 s)");
+        }
+        catch (Exception ex)
+        {
+            TryBorrar(parcial);
             return new ResultadoDescarga(false, null, ex.Message);
         }
     }

@@ -30,14 +30,14 @@ public sealed class Instalacion
     public InstalacionActual Leer()
     {
         var ruta = ExeCliente;
-        Registro.Info($"Ruta que se esta revisando: {ruta}");
+        Registro.Info($"Ruta que se está revisando: {ruta}");
         if (!File.Exists(ruta))
         {
             Registro.Info("SR-ClientRadio.exe no encontrado");
             return new InstalacionActual(false, null, null);
         }
         var version = FileVersionInfo.GetVersionInfo(ruta).ProductVersion;
-        Registro.Info($"Version detectada: {version}");
+        Registro.Info($"Versión detectada: {version}");
         return new InstalacionActual(true, version, ruta);
     }
 
@@ -47,7 +47,7 @@ public sealed class Instalacion
         var procesos = Process.GetProcessesByName("SR-ClientRadio");
         try
         {
-            if (procesos.Length > 0) Registro.Aviso($"SR-ClientRadio ya esta en ejecucion (PID {procesos[0].Id})");
+            if (procesos.Length > 0) Registro.Aviso($"SR-ClientRadio ya está en ejecución (PID {procesos[0].Id})");
             return procesos.Length > 0;
         }
         finally
@@ -65,10 +65,10 @@ public sealed class Instalacion
             var corriendo = Process.GetProcessesByName(nombre);
             if (corriendo.Length == 0)
             {
-                Registro.Info($"{nombre}.exe no estaba en ejecucion");
+                Registro.Info($"{nombre}.exe no estaba en ejecución");
                 continue;
             }
-            Registro.Aviso($"Detectado {nombre}.exe en ejecucion, se cierra");
+            Registro.Aviso($"Detectado {nombre}.exe en ejecución, se cierra");
             try
             {
                 foreach (var p in corriendo) p.Kill();
@@ -76,7 +76,7 @@ public sealed class Instalacion
                 var siguen = Process.GetProcessesByName(nombre);
                 if (siguen.Length > 0)
                 {
-                    Registro.Aviso($"{nombre}.exe sigue vivo despues de cerrarlo");
+                    Registro.Aviso($"{nombre}.exe sigue vivo después de cerrarlo");
                     todosCerrados = false;
                     foreach (var p in siguen) p.Dispose();
                 }
@@ -113,7 +113,7 @@ public sealed class Instalacion
                 Directory.Delete(completa, recursive: true);
             }
         }
-        Registro.Info("Extraccion completada");
+        Registro.Info("Extracción completada");
     }
 
     /// <summary>Equivale a Fix-SRSInstallation (Unblock-File en todo): quita la marca "descargado de internet" (Zone.Identifier).</summary>
@@ -121,7 +121,7 @@ public sealed class Instalacion
     {
         if (!Directory.Exists(Raiz))
         {
-            Registro.Info("No hay archivos que desbloquear aun");
+            Registro.Info("No hay archivos que desbloquear aún");
             return;
         }
         var cuantos = 0;
@@ -130,7 +130,7 @@ public sealed class Instalacion
         {
             if (BorrarArchivoW(archivo + ":Zone.Identifier")) cuantos++;
         }
-        Registro.Info($"Unblock-File completado ({cuantos} archivos tenian la marca)");
+        Registro.Info($"Unblock-File completado ({cuantos} archivos tenían la marca)");
     }
 
     /// <summary>Borra los DCS-SimpleRadioStandalone-*.zip de temp (ya instalado, no hace falta guardarlos).</summary>

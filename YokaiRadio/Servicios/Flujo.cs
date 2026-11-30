@@ -21,13 +21,14 @@ public interface IInterfaz
 }
 
 /// <summary>
-/// Parte SC-Radio del flujo de SRS-Launcher.ps1 (entrega 1a), mismo orden y mismas decisiones:
-/// abierto -> sale, version instalada, ultima, decidir, descargar, cerrar procesos, extraer, borrar Server, desbloquear, borrar ZIP.
+/// Flujo de SRS-Launcher.ps1 hasta la conexión, mismo orden y mismas decisiones. Entrega 1a (SC-Radio):
+/// abierto -> sale, versión instalada, última, decidir, descargar, cerrar procesos, extraer, borrar Server, desbloquear, borrar ZIP.
+/// Entrega 1b: radios y frecuencias (<see cref="ActualizadorArchivos"/>).
 /// </summary>
 public sealed class Flujo
 {
     public const string RepoPorDefecto = "LetalDark/DCS-SimpleRadioStandalone";
-    public const string TextoPendiente = "Pendiente: radios y frecuencias y conexion (entregas 1b/1c)";
+    public const string TextoPendiente = "Pendiente: conexión (entrega 1c)";
 
     private readonly IInterfaz _ui;
     private readonly Opciones _opciones;
@@ -47,7 +48,7 @@ public sealed class Flujo
     {
         Registro.Info("=== INICIO ===");
         Registro.Info($"Repo del fork: {_repo}");
-        Registro.Info($"Carpeta de instalacion: {_instalacion.Raiz}");
+        Registro.Info($"Carpeta de instalación: {_instalacion.Raiz}");
         Registro.Info($"Opciones: Reinstalar={_opciones.Reinstalar} SinAutoConexion={_opciones.SinAutoConexion} CambiarContrasenaEAM={_opciones.CambiarContrasenaEAM}");
         foreach (var d in _opciones.Desconocidos) Registro.Aviso($"Argumento desconocido (se ignora): {d}");
 
@@ -62,7 +63,7 @@ public sealed class Flujo
     /// <summary>Un recorrido completo. True = terminar; false = el usuario pidio Reintentar.</summary>
     private async Task<bool> IntentoAsync(CancellationToken ct)
     {
-        _ui.MarcarPaso(Paso.Launcher, EstadoPaso.Omitido, "autoactualizacion en la entrega 2");
+        _ui.MarcarPaso(Paso.Launcher, EstadoPaso.Omitido, "autoactualización en la entrega 2");
         _ui.MarcarPaso(Paso.ScRadio, EstadoPaso.Pendiente);
         _ui.MarcarPaso(Paso.Archivos, EstadoPaso.Pendiente);
         _ui.MarcarPaso(Paso.Radio, EstadoPaso.Pendiente);
@@ -71,8 +72,8 @@ public sealed class Flujo
         // Si SR-ClientRadio ya esta abierto no se hace nada (el ps1 espera 3 s y sale).
         if (Instalacion.ClienteAbierto())
         {
-            _ui.MarcarPaso(Paso.ScRadio, EstadoPaso.Error, "ya esta abierto");
-            _ui.Estado("SR-ClientRadio ya esta abierto. Cierralo antes de ejecutar el launcher. Esta ventana se cerrara ahora.");
+            _ui.MarcarPaso(Paso.ScRadio, EstadoPaso.Error, "ya está abierto");
+            _ui.Estado("SR-ClientRadio ya está abierto. Ciérralo antes de ejecutar el launcher. Esta ventana se cerrará ahora.");
             await Task.Delay(3000, ct);
             return true;
         }
@@ -82,10 +83,10 @@ public sealed class Flujo
 
         var instalada = _instalacion.Leer();
         var ultima = await Red.ObtenerUltimaAsync(_repo, ct);
-        Registro.Info($"SRS instalado: {instalada.Instalada}; version instalada: {instalada.Version}; ultima: {(ultima.Exito ? ultima.Version : "(no se pudo saber)")}");
+        Registro.Info($"SRS instalado: {instalada.Instalada}; versión instalada: {instalada.Version}; última: {(ultima.Exito ? ultima.Version : "(no se pudo saber)")}");
 
         var accion = Versiones.Decidir(_opciones.Reinstalar, instalada.Instalada, instalada.Version, ultima.Exito, ultima.Version);
-        Registro.Info($"Decision: {accion}");
+        Registro.Info($"Decisión: {accion}");
 
         var instalar = false;
         switch (accion)
@@ -94,15 +95,15 @@ public sealed class Flujo
                 instalar = true;
                 break;
             case AccionInstalacion.SustituirOficial:
-                _ui.Estado($"Cambiando del SRS oficial a SC-Radio {ultima.Version} (panel de radios y conexion automatica)...");
+                _ui.Estado($"Cambiando del SRS oficial a SC-Radio {ultima.Version} (panel de radios y conexión automática)...");
                 instalar = true;
                 break;
             case AccionInstalacion.PreguntarActualizar:
                 var respuesta = await _ui.ElegirAsync(
-                    $"Hay una version nueva de SC-Radio: {ultima.Version} (tienes {instalada.Version}). Quieres actualizar ahora?",
+                    $"Hay una versión nueva de SC-Radio: {ultima.Version} (tienes {instalada.Version}). ¿Quieres actualizar ahora?",
                     false, "Actualizar", "Ahora no");
                 instalar = respuesta == 0;
-                Registro.Info(instalar ? "Actualizacion aceptada por el usuario" : "Actualizacion cancelada por el usuario");
+                Registro.Info(instalar ? "Actualización aceptada por el usuario" : "Actualización cancelada por el usuario");
                 break;
         }
 
@@ -116,60 +117,68 @@ public sealed class Flujo
         {
             _ui.MarcarPaso(Paso.ScRadio, EstadoPaso.Error, "no se pudo instalar");
             _ui.Progreso(0, null);
-            var motivo = falloInstalacion is null ? "La instalacion parece haber fallado." : $"No se pudo instalar SC-Radio: {falloInstalacion}";
+            var motivo = falloInstalacion is null ? "La instalación parece haber fallado." : $"No se pudo instalar SC-Radio: {falloInstalacion}";
             Registro.Error(motivo);
             var eleccion = await _ui.ElegirAsync(motivo, true, "Reintentar", "Salir");
             return eleccion != 0;
         }
 
         _ui.Progreso(0, null);
-        string mensaje;
-        string[] botones;
-        if (falloInstalacion is not null)
+        var lineas = new List<string>();
+        var haFallado = falloInstalacion is not null;
+        if (haFallado)
         {
-            // Hay una version anterior instalada: el ps1 seguiria adelante con ella.
+            // Hay una versión anterior instalada: el ps1 seguiría adelante con ella.
             _ui.MarcarPaso(Paso.ScRadio, EstadoPaso.Error, "no se pudo actualizar");
-            mensaje = $"No se pudo actualizar SC-Radio: {falloInstalacion}\nSigue instalada la version {final.Version}.\n{TextoPendiente}";
-            botones = new[] { "Reintentar", "Salir" };
+            lineas.Add($"No se pudo actualizar SC-Radio: {falloInstalacion}");
+            lineas.Add($"Sigue instalada la versión {final.Version}.");
         }
         else
         {
             _ui.MarcarPaso(Paso.ScRadio, EstadoPaso.Hecho, final.Version);
-            var estado = instalar ? $"SC-Radio {final.Version} instalado."
-                : accion == AccionInstalacion.PreguntarActualizar ? $"SC-Radio {final.Version} instalado (hay una version nueva, {ultima.Version}, que no se instala)."
-                : !ultima.Exito ? $"SC-Radio {final.Version} instalado (no se pudo comprobar si hay una version nueva)."
-                : $"SC-Radio {final.Version} ya esta instalado y actualizado.";
-            mensaje = $"{estado}\n{TextoPendiente}";
-            botones = new[] { "Salir" };
+            lineas.Add(instalar ? $"SC-Radio {final.Version} instalado."
+                : accion == AccionInstalacion.PreguntarActualizar ? $"SC-Radio {final.Version} instalado (hay una versión nueva, {ultima.Version}, que no se instala)."
+                : !ultima.Exito ? $"SC-Radio {final.Version} instalado (no se pudo comprobar si hay una versión nueva)."
+                : $"SC-Radio {final.Version} ya está instalado y actualizado.");
         }
 
+        // Radios y frecuencias: el ps1 sigue con esto aunque la actualización haya fallado, si queda una versión instalada.
+        var archivos = await new ActualizadorArchivos(_ui, _instalacion.Cliente).EjecutarAsync(ct);
+        if (archivos.Fallidos.Count > 0)
+            lineas.Add($"No se pudo descargar: {string.Join(", ", archivos.Fallidos)}.");
+        else if (archivos.SinDatos)
+            lineas.Add("Radios y frecuencias: sin datos de GitHub esta vez, se dejan como están.");
+        lineas.Add(TextoPendiente);
+
+        var mensaje = string.Join('\n', lineas);
+        var botones = haFallado ? new[] { "Reintentar", "Salir" } : new[] { "Salir" };
         Registro.Info(mensaje.Replace('\n', ' '));
-        var elegido = await _ui.ElegirAsync(mensaje, falloInstalacion is not null, botones);
+        var elegido = await _ui.ElegirAsync(mensaje, haFallado || archivos.Fallidos.Count > 0, botones);
         return !(botones.Length == 2 && elegido == 0);
     }
 
     /// <summary>Descarga, cierra procesos, extrae, desbloquea y limpia. Devuelve null si fue bien o el motivo si fallo.</summary>
     private async Task<string?> InstalarAsync(UltimaVersion ultima, CancellationToken ct)
     {
-        // Como el ps1: si no se supo la ultima version, se vuelve a preguntar antes de rendirse.
+        // Como el ps1: si no se supo la última versión, se vuelve a preguntar antes de rendirse.
         var version = ultima.Exito ? ultima.Version : null;
         if (version is null)
         {
-            _ui.Estado("Consultando la ultima version de SC-Radio...");
+            _ui.Estado("Consultando la última versión de SC-Radio...");
             var otra = await Red.ObtenerUltimaAsync(_repo, ct);
             version = otra.Exito ? otra.Version : null;
         }
         if (version is null)
         {
             Registro.Error("No se pudo obtener el enlace de descarga");
-            return "no se pudo saber la ultima version (sin conexion o GitHub no responde).";
+            return "no se pudo saber la última versión (sin conexión o GitHub no responde).";
         }
 
         var url = Versiones.UrlDescarga(_repo, version);
         Directory.CreateDirectory(_instalacion.CarpetaTemp);
         var zip = Path.Combine(_instalacion.CarpetaTemp, Versiones.NombreZip(version));
 
-        // ZIP que ya esta y parece bueno: se reutiliza; si es pequeno, se borra y se baja otra vez.
+        // ZIP que ya está y parece bueno: se reutiliza; si es pequeño, se borra y se baja otra vez.
         var reutilizar = false;
         if (File.Exists(zip))
         {
@@ -213,8 +222,8 @@ public sealed class Flujo
             _ui.Estado("Cerrando SRS si estaba abierto...");
             if (!await Instalacion.CerrarProcesosAsync(ct))
             {
-                Registro.Error("Extraccion cancelada: SRS-Server.exe o SR-ClientRadio.exe siguen abiertos");
-                return "hay que cerrar a mano SRS-Server.exe o SR-ClientRadio.exe y reintentar.";
+                Registro.Error("Extracción cancelada: SRS-Server.exe o SR-ClientRadio.exe siguen abiertos");
+                return "hay que cerrar a mano SRS-Server.exe o SR-ClientRadio.exe y reintentarlo.";
             }
 
             _ui.Estado($"Instalando SC-Radio {version}...");
@@ -224,8 +233,8 @@ public sealed class Flujo
             }
             catch (Exception ex)
             {
-                Registro.Error($"Error durante la extraccion: {ex.Message}");
-                return $"no se pudo extraer ({ex.Message}). Probablemente SRS sigue en uso: cierra todos los SRS y reintenta.";
+                Registro.Error($"Error durante la extracción: {ex.Message}");
+                return $"no se pudo extraer ({ex.Message}). Probablemente SRS sigue en uso: cierra todos los SRS y reinténtalo.";
             }
 
             _ui.Estado("Desbloqueando archivos...");

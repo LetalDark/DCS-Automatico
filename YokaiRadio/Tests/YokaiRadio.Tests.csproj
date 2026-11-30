@@ -17,6 +17,8 @@
   <ItemGroup>
     <!-- Solo la logica pura (sin WPF ni red) se prueba aqui: se compila enlazada -->
     <Compile Include="..\Logica\*.cs" LinkBase="Logica" />
+    <!-- También ConsultaFechas: no usa WPF ni la red (se le inyectan), solo archivos y Logica -->
+    <Compile Include="..\Servicios\ConsultaFechas.cs" LinkBase="Servicios" />
     <Using Include="Xunit" />
   </ItemGroup>
 

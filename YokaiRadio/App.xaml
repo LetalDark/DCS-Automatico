@@ -37,5 +37,35 @@
                 </Setter.Value>
             </Setter>
         </Style>
+
+        <Style x:Key="BotonCerrar" TargetType="Button">
+            <Setter Property="Foreground" Value="{StaticResource TextoSuave}"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Marco" Background="Transparent" Width="26" Height="22" CornerRadius="3">
+                            <TextBlock x:Name="Aspa" Text="✕" FontSize="11" Foreground="{TemplateBinding Foreground}"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <MultiTrigger>
+                                <MultiTrigger.Conditions>
+                                    <Condition Property="IsMouseOver" Value="True"/>
+                                    <Condition Property="IsEnabled" Value="True"/>
+                                </MultiTrigger.Conditions>
+                                <Setter TargetName="Marco" Property="Background" Value="{StaticResource Secundario}"/>
+                                <Setter TargetName="Aspa" Property="Foreground" Value="{StaticResource Texto}"/>
+                            </MultiTrigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.35"/>
+                                <Setter Property="Cursor" Value="Arrow"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </Application.Resources>
 </Application>

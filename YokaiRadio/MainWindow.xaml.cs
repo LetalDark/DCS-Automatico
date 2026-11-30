@@ -21,6 +21,7 @@ public partial class MainWindow : Window, IInterfaz
     private readonly TextBlock[] _notas;
     private bool _cierreBloqueado;
     private bool _indeterminada;
+    private double _anchoAnimado; // ancho con el que se lanzó la animación indeterminada (0 = parada)
     private double? _fraccion = 0;
 
     public MainWindow(Opciones opciones)
@@ -109,7 +110,11 @@ public partial class MainWindow : Window, IInterfaz
         PintarBarra();
     }
 
-    public void BloquearCierre(bool bloquear) => _cierreBloqueado = bloquear;
+    public void BloquearCierre(bool bloquear)
+    {
+        _cierreBloqueado = bloquear;
+        BotonCerrar.IsEnabled = !bloquear;
+    }
 
     public Task<int> ElegirAsync(string texto, bool esError, params string[] botones)
     {
@@ -150,12 +155,15 @@ public partial class MainWindow : Window, IInterfaz
         var ancho = Pista.ActualWidth > 0 ? Pista.ActualWidth : 510;
         if (_indeterminada)
         {
+            if (_anchoAnimado == ancho) return; // ya corre: cambiar el texto no reinicia la franja
+            _anchoAnimado = ancho;
             Relleno.Width = ancho * 0.3;
             var animacion = new DoubleAnimation(-ancho * 0.3, ancho, TimeSpan.FromSeconds(1.2)) { RepeatBehavior = RepeatBehavior.Forever };
             Mov.BeginAnimation(TranslateTransform.XProperty, animacion);
         }
         else
         {
+            _anchoAnimado = 0;
             Mov.BeginAnimation(TranslateTransform.XProperty, null);
             Mov.X = 0;
             Relleno.Width = ancho * Math.Clamp(_fraccion ?? 0, 0, 1);
@@ -178,6 +186,8 @@ public partial class MainWindow : Window, IInterfaz
         }
         _cts.Cancel();
     }
+
+    private void Cerrar_Click(object sender, RoutedEventArgs e) => Close();
 
     private void Detalles_Click(object sender, MouseButtonEventArgs e)
     {
