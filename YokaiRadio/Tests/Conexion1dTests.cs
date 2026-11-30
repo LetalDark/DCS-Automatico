@@ -98,6 +98,12 @@ public class Conexion1dTests
     [InlineData("no disponible (error inesperado al conectar)", Conexion.ResultadoEam.ErrorInesperado)]
     [InlineData("no disponible (ya hay otra instancia de SC-Radio abierta)", Conexion.ResultadoEam.OtraInstancia)]
     [InlineData("no disponible (algo que no conozco)", Conexion.ResultadoEam.NoDisponible)]
+    [InlineData("no disponible (baneado del servidor)", Conexion.ResultadoEam.Baneado)]
+    [InlineData("no disponible (expulsado del servidor)", Conexion.ResultadoEam.Expulsado)]
+    [InlineData("NO DISPONIBLE (BANEADO DEL SERVIDOR)", Conexion.ResultadoEam.Baneado)]
+    [InlineData("no disponible (baneado)", Conexion.ResultadoEam.NoDisponible)]           // sin la frase exacta: sigue siendo el "no disponible" de siempre
+    [InlineData("no disponible", Conexion.ResultadoEam.NoDisponible)]                      // línea vieja sin paréntesis
+    [InlineData("baneado del servidor", Conexion.ResultadoEam.Desconocido)]                // sin "no disponible" delante no es de este fork
     [InlineData("sin contrasena (ni en el favorito ni en SRS_EAM_PASSWORD)", Conexion.ResultadoEam.SinContrasena)]
     [InlineData("sin favorito (no hay ningun servidor favorito al que conectar)", Conexion.ResultadoEam.SinFavorito)]
     [InlineData("otra cosa", Conexion.ResultadoEam.Desconocido)]
