@@ -205,9 +205,16 @@ public sealed class Conector
             if (_ui.TomarAjustes()) ajustes = true; // pulsado durante la espera o en un aviso de error
             var nombreCfg = Conexion.LeerNombre(LeerLineas(cfg));
             var nombre = nombreNuevo ?? nombreCfg;
+            // "Apodo" es el marcador del global.cfg del grupo, no un nombre: se trata como si no hubiera ninguno (se pide, y la
+            // caja sale vacía en vez de con "Apodo" escrito).
+            if (Conexion.FaltaNombre(nombre))
+            {
+                if (nombre is not null) Registro.Info($"El nombre guardado es '{nombre}' (marcador, no un nombre elegido): se pide uno");
+                nombre = null;
+            }
             var clave = necesitaClave ? Leer(archivoPass) : null;
             // Sin favorito no se pide nada: SC-Radio dirá "sin favorito" enseguida.
-            var faltaNombre = fav is not null && string.IsNullOrEmpty(nombre);
+            var faltaNombre = fav is not null && nombre is null;
             var faltaClave = necesitaClave && string.IsNullOrEmpty(clave);
 
             if (ajustes || faltaNombre || faltaClave)
@@ -236,7 +243,7 @@ public sealed class Conector
                 }
                 ajustes = false;
 
-                if (solicitud.PedirNombre && !string.IsNullOrWhiteSpace(datos.Nombre) && datos.Nombre.Trim() != nombre)
+                if (solicitud.PedirNombre && !string.IsNullOrWhiteSpace(datos.Nombre) && !Conexion.EsNombrePorDefecto(datos.Nombre) && datos.Nombre.Trim() != nombre)
                 {
                     nombreNuevo = datos.Nombre.Trim();
                     Registro.Info($"Nombre elegido por el usuario: {nombreNuevo}");

@@ -585,6 +585,49 @@ public class ConectorTests : IDisposable
         Assert.Null(Entorno(_lanzado));
     }
 
+    [Theory]
+    [InlineData("Apodo")]
+    [InlineData("apodo ")]
+    [InlineData("\"APODO\"")]
+    public async Task Sc4_el_nombre_Apodo_se_trata_como_que_falta_y_se_pide_con_la_caja_vacia(string linea)
+    {
+        Csv("Prueba,127.0.0.1:5002,True,clave-del-favorito");
+        CfgNombre(linea);
+        _ui.RespuestasDatos.Enqueue(Datos("Piloto Uno", null));
+        _lineaDelFork = "conectado como Piloto Uno";
+        var r = await Ejecutar(Sc4);
+
+        Assert.True(r.Correcto);
+        var s = Assert.Single(_ui.Solicitudes);
+        Assert.True(s.PedirNombre); Assert.False(s.PedirContrasena); Assert.Null(s.NombreInicial);
+        Assert.Equal(new[] { "-eam", "-ocultoHastaConectar", "-eamNombre=Piloto Uno" }, _lanzado!.ArgumentList);
+    }
+
+    [Fact]
+    public async Task Sc4_si_la_pantalla_devuelve_Apodo_no_se_abre_la_radio()
+    {
+        Csv("Prueba,127.0.0.1:5002,True,clave-del-favorito");
+        CfgNombre("Apodo");
+        _ui.RespuestasDatos.Enqueue(Datos("apodo", null)); // una pantalla que no validara
+        var r = await Ejecutar(Sc4);
+
+        Assert.False(r.Correcto);
+        Assert.Null(_lanzado); // sin nombre de verdad no se lanza SC-Radio
+    }
+
+    [Fact]
+    public async Task Sc4_un_nombre_valido_no_pide_nada_y_no_pasa_eamNombre()
+    {
+        Csv("Prueba,127.0.0.1:5002,True,clave-del-favorito");
+        CfgNombre("Piloto");
+        _lineaDelFork = "conectado como Piloto";
+        var r = await Ejecutar(Sc4);
+
+        Assert.True(r.Correcto);
+        Assert.Empty(_ui.Solicitudes);
+        Assert.Equal(new[] { "-eam", "-ocultoHastaConectar" }, _lanzado!.ArgumentList);
+    }
+
     [Fact]
     public async Task Sc4_sin_cfg_tambien_pide_el_nombre()
     {
