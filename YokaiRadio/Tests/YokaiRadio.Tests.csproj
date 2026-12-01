@@ -39,6 +39,8 @@
     <Compile Include="..\Servicios\ControlClienteAbierto.cs" LinkBase="Servicios" />
     <Compile Include="..\Servicios\Instalacion.cs" LinkBase="Servicios" />
     <Compile Include="..\Servicios\Ventanas.cs" LinkBase="Servicios" />
+    <!-- Diagnostico de una radio que no se ve (1.0.4): los campos entran como delegados; la lectura real de Windows se prueba con procesos falsos -->
+    <Compile Include="..\Servicios\DiagnosticoProceso.cs" LinkBase="Servicios" />
     <Using Include="Xunit" />
     <Using Include="System.IO" />
   </ItemGroup>

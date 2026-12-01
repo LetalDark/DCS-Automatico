@@ -25,6 +25,7 @@ public class ClienteAbiertoTests
         public long? Traida;
         public Action<int>? AlEsperar; // recibe cuántas esperas van (para que aparezca una ventana, salga el proceso...)
         public InterfazFalsa Ui = new();
+        public Func<InfoCliente, CancellationToken, Task<string>>? Diagnostico;
 
         public ControlClienteAbierto Control() => new(Ui,
             () => Radios.ToList(),
@@ -32,7 +33,8 @@ public class ClienteAbiertoTests
             _ => { Cierres++; if (CierraBien) Radios.Clear(); return Task.FromResult(CierraBien); },
             v => { if (AlFrenteLanza) throw new InvalidOperationException("denegado"); Traida = v; return AlFrentePuede; },
             () => Ahora,
-            (t, _) => { Esperas++; Ahora += t; AlEsperar?.Invoke(Esperas); return Task.CompletedTask; });
+            (t, _) => { Esperas++; Ahora += t; AlEsperar?.Invoke(Esperas); return Task.CompletedTask; },
+            Diagnostico);
     }
 
     [Fact]
@@ -207,6 +209,81 @@ public class ClienteAbiertoTests
         Assert.Equal(DecisionCliente.Seguir, await e.Control().ResolverAsync(default));
         Assert.Single(e.Ui.Avisos);
         Assert.Equal(1, e.Cierres);
+    }
+
+    // ---- Diagnostico de la radio que no se ve (1.0.4) ----
+
+    [Fact]
+    public async Task Diagnostico_se_hace_por_cada_radio_que_no_se_ve_y_antes_de_preguntar()
+    {
+        var e = new Escenario();
+        var orden = new List<string>();
+        e.Radios.Add(SinVentanas(1));
+        e.Radios.Add(SinVentanas(2));
+        e.Diagnostico = (c, _) => { orden.Add($"diag {c.Pid}"); return Task.FromResult($"Diagnóstico de la SR-ClientRadio PID {c.Pid}: hilos 1 hilo"); };
+        e.Ui.AlPreguntar = () => orden.Add("pregunta");
+        e.Ui.Elecciones.Enqueue(1);
+        await e.Control().ResolverAsync(default);
+        Assert.Equal(new[] { "diag 1", "diag 2", "pregunta" }, orden.OrderBy(x => x == "pregunta" ? 1 : 0).ThenBy(x => x).ToArray());
+        Assert.Equal("pregunta", orden[^1]);
+    }
+
+    [Fact]
+    public async Task Diagnostico_no_se_hace_si_hay_una_radio_que_se_ve_ni_si_no_hay_radios()
+    {
+        var llamadas = 0;
+        var e = new Escenario { Diagnostico = (_, _) => { llamadas++; return Task.FromResult("x"); } };
+        await e.Control().ResolverAsync(default);                     // sin radios
+        e.Radios.Add(SinVentanas(1));
+        e.Radios.Add(Visible(2));
+        await e.Control().ResolverAsync(default);                     // una se ve: se trae al frente
+        Assert.Equal(0, llamadas);
+    }
+
+    [Fact]
+    public async Task Diagnostico_que_lanza_no_estorba_ni_cambia_la_decision()
+    {
+        var e = new Escenario { Diagnostico = (_, _) => throw new InvalidOperationException("boom") };
+        e.Radios.Add(SinVentanas());
+        e.Ui.Elecciones.Enqueue(0);
+        Assert.Equal(DecisionCliente.Seguir, await e.Control().ResolverAsync(default));
+        Assert.Equal(1, e.Cierres);
+        Assert.Equal(new[] { "Cerrarla y seguir", "Salir" }, Assert.Single(e.Ui.Avisos).Botones);
+    }
+
+    [Fact]
+    public async Task Diagnostico_no_cambia_los_textos_que_ve_el_usuario()
+    {
+        var e = new Escenario { Diagnostico = (c, _) => Task.FromResult("Diagnóstico ...") };
+        e.Radios.Add(SinVentanas());
+        e.Ui.Elecciones.Enqueue(1);
+        await e.Control().ResolverAsync(default);
+        var aviso = Assert.Single(e.Ui.Avisos);
+        Assert.Equal(ControlClienteAbierto.TextoNoSeVe, aviso.Texto);
+        Assert.DoesNotContain(e.Ui.Estados, s => s.Contains("Diagnóstico"));
+    }
+
+    [Fact]
+    public async Task Diagnostico_deja_una_linea_AVISO_por_proceso_en_el_log()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "yokai-log-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Registro.Iniciar(dir);
+            var e = new Escenario { Diagnostico = (c, _) => Task.FromResult($"Diagnóstico de la SR-ClientRadio PID {c.Pid}: LINEA-UNICA-{c.Pid}") };
+            e.Radios.Add(SinVentanas(11));
+            e.Radios.Add(SinVentanas(12));
+            e.Ui.Elecciones.Enqueue(1);
+            await e.Control().ResolverAsync(default);
+            // otros tests escriben en el mismo registro a la vez: se lee sin bloquearles
+            using var fs = new FileStream(Path.Combine(dir, "launcher-log.txt"), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var sr = new StreamReader(fs);
+            var lineas = sr.ReadToEnd().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
+            Assert.Single(lineas, l => l.Contains("LINEA-UNICA-11"));
+            Assert.Single(lineas, l => l.Contains("LINEA-UNICA-12"));
+            Assert.All(lineas.Where(l => l.Contains("LINEA-UNICA")), l => Assert.Contains("[AVISO]", l));
+        }
+        finally { try { Directory.Delete(dir, true); } catch { } }
     }
 
     // ---- Radio que esta arrancando (1.0.2): nunca se ofrece cerrarla antes de la gracia ----

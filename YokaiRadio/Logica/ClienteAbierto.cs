@@ -18,11 +18,15 @@ public sealed record InfoCliente(int Pid, DateTime? Inicio, int VentanasTotales,
     /// </summary>
     public bool EsReciente(DateTime ahora, TimeSpan gracia) => Inicio is not { } i || ahora - i < gracia;
 
-    /// <summary>Línea para launcher-log.txt: PID, hora de inicio y ventanas.</summary>
+    /// <summary>
+    /// Línea para launcher-log.txt: PID, hora de inicio y ventanas. "Responde" solo se sabe de las ventanas visibles (IsHungAppWindow):
+    /// sin ninguna visible no hay nada que responda, y decir "responde" despistaba (1.0.3).
+    /// </summary>
     public string Describir()
     {
         var inicio = Inicio is { } i ? i.ToString("yyyy-MM-dd HH:mm:ss") : "desconocida";
+        var estado = VentanasVisibles == 0 ? "sin ventanas visibles" : Responde ? "responde" : "no responde";
         return $"PID {Pid}, inicio {inicio}, {VentanasTotales} ventanas ({VentanasVisibles} visibles), "
-            + $"{(Responde ? "responde" : "no responde")} -> {(NoSeVe ? "no se ve" : "se ve")}";
+            + $"{estado} -> {(NoSeVe ? "no se ve" : "se ve")}";
     }
 }
