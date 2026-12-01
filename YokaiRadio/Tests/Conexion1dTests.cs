@@ -68,6 +68,26 @@ public class Conexion1dTests
     [InlineData("a=b", "El nombre no puede llevar comillas ni los signos ; # =")]
     public void NombreNoValido(string? nombre, string? error) => Assert.Equal(error, Conexion.NombreNoValido(nombre));
 
+    [Theory]
+    [InlineData("Apodo")]
+    [InlineData("apodo")]
+    [InlineData("APODO")]
+    [InlineData(" apodo ")]
+    public void NombreNoValido_rechaza_el_nombre_por_defecto_Apodo(string nombre) =>
+        Assert.Equal("Pon otro nombre, no \"Apodo\".", Conexion.NombreNoValido(nombre));
+
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("", true)]
+    [InlineData("   ", true)]
+    [InlineData("Apodo", true)]
+    [InlineData("apodo ", true)]
+    [InlineData("APODO", true)]
+    [InlineData("Piloto", false)]
+    [InlineData("Apodo2", false)]      // solo el marcador exacto
+    [InlineData("Mi Apodo", false)]
+    public void FaltaNombre_vacio_en_blanco_o_Apodo(string? nombre, bool falta) => Assert.Equal(falta, Conexion.FaltaNombre(nombre));
+
     [Fact]
     public void NombreNoValido_largo_y_con_control()
     {

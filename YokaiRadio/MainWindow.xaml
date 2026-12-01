@@ -48,7 +48,7 @@
                 <TextBlock x:Name="AvisoFormulario" Foreground="{StaticResource Acento}" FontSize="12" TextWrapping="Wrap"
                            Margin="0,0,0,6" Visibility="Collapsed"/>
                 <StackPanel x:Name="FilaNombre" Margin="0,0,0,8" Visibility="Collapsed">
-                    <TextBlock Text="Tu nombre en la radio:" FontSize="13" Margin="0,0,0,4"/>
+                    <TextBlock Text="Pon tu nombre para la radio" FontSize="13" Margin="0,0,0,4"/>
                     <TextBox x:Name="CajaNombre" Style="{StaticResource CajaTexto}" MaxLength="40"
                              AutomationProperties.Name="Nombre" KeyDown="Caja_KeyDown"/>
                 </StackPanel>

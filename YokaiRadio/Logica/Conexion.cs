@@ -157,6 +157,16 @@ public static class Conexion
         return null;
     }
 
+    /// <summary>Nombre de marcador que lleva el global.cfg del grupo (LastSeenName=Apodo): no es un nombre elegido por nadie.</summary>
+    public const string NombrePorDefecto = "Apodo";
+
+    /// <summary>True si el nombre es el de por defecto "Apodo" (sin distinguir mayúsculas ni espacios alrededor).</summary>
+    public static bool EsNombrePorDefecto(string? nombre) =>
+        string.Equals(nombre?.Trim(), NombrePorDefecto, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>True si hay que pedir el nombre: ausente, vacío, en blanco o el de por defecto "Apodo".</summary>
+    public static bool FaltaNombre(string? nombre) => string.IsNullOrWhiteSpace(nombre) || EsNombrePorDefecto(nombre);
+
     /// <summary>
     /// Motivo por el que un nombre no sirve (texto para la ventana) o null si vale. SC-Radio lo guarda en global.cfg con
     /// SharpConfig, que trata de forma especial las comillas, ';', '#' y '='; con esos caracteres no se ha probado el guardado.
@@ -165,6 +175,7 @@ public static class Conexion
     {
         var n = nombre?.Trim() ?? "";
         if (n.Length == 0) return "Escribe un nombre.";
+        if (EsNombrePorDefecto(n)) return "Pon otro nombre, no \"Apodo\".";
         if (n.Length > 40) return "El nombre es demasiado largo.";
         if (n.Any(char.IsControl) || n.IndexOfAny(new[] { '"', ';', '#', '=' }) >= 0)
             return "El nombre no puede llevar comillas ni los signos ; # =";
