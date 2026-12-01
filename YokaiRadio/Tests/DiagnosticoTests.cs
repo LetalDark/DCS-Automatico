@@ -199,6 +199,13 @@ public class FormatoDiagnosticoTests
         Assert.StartsWith("no disponible (", FormatoDiagnostico.Fallo(new IOException("boom")));
     }
 
+    [Theory]
+    [InlineData(0, "no")]
+    [InlineData(1, "sí")]
+    [InlineData(2, "sí")] // cualquier valor distinto de 0 es "elevado" (TOKEN_ELEVATION.TokenIsElevated)
+    public void Elevacion_del_token_en_llano(int tokenIsElevated, string esperado) =>
+        Assert.Equal(esperado, FormatoDiagnostico.Elevada(tokenIsElevated));
+
     [Fact]
     public void Describir_sin_ventanas_visibles_no_dice_responde()
     {
@@ -384,6 +391,12 @@ public class DiagnosticoProcesoRealTests
     private const uint CREATE_SUSPENDED = 0x4;
     private const uint CREATE_NO_WINDOW = 0x08000000;
 
+    /// <summary>
+    /// Lo que debe decir el campo "elevación" de un hijo: lo mismo que este proceso (CreateProcess hereda el token). No se fija "no":
+    /// el runner de GitHub va elevado ("sí") y un PC normal, no ("no"). La traducción de TokenIsElevated se prueba aparte, en llano.
+    /// </summary>
+    private static string ElevacionEsperada() => DiagnosticoProceso.Nativo.Elevacion(Environment.ProcessId);
+
     private static string Hostname => Path.Combine(Environment.SystemDirectory, "hostname.exe");
 
     /// <summary>Un proceso creado y retenido antes de su primera instrucción, como el de webo. Se cierra solo por su PID.</summary>
@@ -465,11 +478,13 @@ public class DiagnosticoProcesoRealTests
             Assert.Contains("cpu 0.00 s", lSusp);
             Assert.Contains("módulos no legibles", lSusp);
             Assert.Contains("hostname.exe", lSusp);               // ruta del exe sacada sin admin
-            Assert.Contains("elevación no", lSusp);
             Assert.DoesNotContain("Wait:Suspended", lVivo);
             Assert.Contains("módulos ", lVivo);
             Assert.DoesNotContain("módulos no legibles", lVivo);
             Assert.DoesNotContain("cpu 0.00 s", lVivo);
+            // Los dos hijos heredan la elevación de este proceso: en local sin admin es "no", en el runner de GitHub (elevado) es "sí".
+            Assert.Contains($"elevación {ElevacionEsperada()}", lSusp);
+            Assert.Contains($"elevación {ElevacionEsperada()}", lVivo);
         }
         finally { CerrarPid(suspendido); CerrarPid(vivo.Id); }
     }
