@@ -268,7 +268,7 @@ public sealed class DiagnosticoProceso
                 }
                 if (!GetTokenInformation(token, TokenElevation, out var elevado, sizeof(int), out _))
                     throw new Win32Exception(Marshal.GetLastWin32Error());
-                return elevado != 0 ? "sí" : "no";
+                return FormatoDiagnostico.Elevada(elevado);
             }
             finally
             {

@@ -80,6 +80,9 @@ public static class FormatoDiagnostico
         return $"{hilos.Count} {(hilos.Count == 1 ? "hilo" : "hilos")} ({string.Join(", ", grupos)})";
     }
 
+    /// <summary>TOKEN_ELEVATION.TokenIsElevated: distinto de 0 = el proceso va elevado (administrador).</summary>
+    public static string Elevada(int tokenIsElevated) => tokenIsElevated != 0 ? "sí" : "no";
+
     /// <summary>Tiempo de CPU consumido: 0 s = el proceso no ha llegado a ejecutar nada.</summary>
     public static string Cpu(TimeSpan t) => $"{t.TotalSeconds.ToString("0.00", CultureInfo.InvariantCulture)} s";
 
