@@ -160,7 +160,7 @@ public sealed class Flujo
 
         // Si SR-ClientRadio ya esta abierto: con ventana se trae al frente y se sale (el ps1 esperaba 3 s y salia);
         // sin ventana visible se ofrece cerrarla (un proceso retenido antes de arrancar bloqueaba el launcher para siempre).
-        switch (await ControlClienteAbierto.Real(_ui).ResolverAsync(ct))
+        switch (await ControlClienteAbierto.Real(_ui, _instalacion.Cliente).ResolverAsync(ct))
         {
             case DecisionCliente.Terminar: return true;
             case DecisionCliente.Reintentar: return false;

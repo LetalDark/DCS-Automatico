@@ -41,10 +41,12 @@ public sealed class ControlClienteAbierto
     private readonly Func<long, bool> _traerAlFrente;
     private readonly Func<DateTime> _ahora;
     private readonly Func<TimeSpan, CancellationToken, Task> _espera;
+    private readonly Func<InfoCliente, CancellationToken, Task<string>>? _diagnosticar;
 
+    /// <param name="diagnosticar">Opcional (1.0.4): devuelve la línea de diagnóstico de una radio que no se ve, para dejarla en el log antes de preguntar.</param>
     public ControlClienteAbierto(IInterfaz ui, Func<IReadOnlyList<InfoCliente>> buscar, Func<bool> hayMutex,
         Func<CancellationToken, Task<bool>> cerrar, Func<long, bool> traerAlFrente, Func<DateTime> ahora,
-        Func<TimeSpan, CancellationToken, Task> espera)
+        Func<TimeSpan, CancellationToken, Task> espera, Func<InfoCliente, CancellationToken, Task<string>>? diagnosticar = null)
     {
         _ui = ui;
         _buscar = buscar;
@@ -53,17 +55,21 @@ public sealed class ControlClienteAbierto
         _traerAlFrente = traerAlFrente;
         _ahora = ahora;
         _espera = espera;
+        _diagnosticar = diagnosticar;
     }
 
-    /// <summary>La versión real: procesos y ventanas de Windows, reloj y esperas de verdad.</summary>
-    public static ControlClienteAbierto Real(IInterfaz ui) => new(
+    /// <summary>La versión real: procesos y ventanas de Windows, reloj y esperas de verdad. <paramref name="carpetaCliente"/> = Client\ de la instalación (para el diagnóstico).</summary>
+    public static ControlClienteAbierto Real(IInterfaz ui, string? carpetaCliente = null) => Real(ui, DiagnosticoProceso.Real(carpetaCliente));
+
+    private static ControlClienteAbierto Real(IInterfaz ui, DiagnosticoProceso diagnostico) => new(
         ui,
         Instalacion.ClientesAbiertos,
         Instalacion.HayMutexRadio,
         ct => Instalacion.CerrarProcesosAsync(ct, new[] { "SR-ClientRadio" }),
         Ventanas.TraerAlFrente,
         () => DateTime.Now,
-        Task.Delay);
+        Task.Delay,
+        (c, ct) => diagnostico.DiagnosticarAsync(c.Pid, c.Inicio, ct));
 
     public async Task<DecisionCliente> ResolverAsync(CancellationToken ct)
     {
@@ -107,7 +113,7 @@ public sealed class ControlClienteAbierto
         }
 
         if (esperando) Registrar(abiertos);
-        return await OfrecerCerrarAsync(ct);
+        return await OfrecerCerrarAsync(abiertos, ct);
     }
 
     private static void Registrar(IReadOnlyList<InfoCliente> abiertos)
@@ -136,11 +142,24 @@ public sealed class ControlClienteAbierto
         return DecisionCliente.Terminar;
     }
 
-    private async Task<DecisionCliente> OfrecerCerrarAsync(CancellationToken ct)
+    /// <summary>Una línea [AVISO] por radio que no se ve (hilos, módulos, exe, padre...), antes de que el usuario pueda cerrarla. Nunca estorba al flujo.</summary>
+    private async Task DiagnosticarAsync(IReadOnlyList<InfoCliente> abiertos, CancellationToken ct)
+    {
+        if (_diagnosticar is null) return;
+        var tareas = abiertos.Select(async c =>
+        {
+            try { return await _diagnosticar(c, ct); }
+            catch (Exception ex) { return $"Diagnóstico de la SR-ClientRadio PID {c.Pid}: no se pudo hacer ({ex.GetType().Name})"; }
+        }).ToList();
+        foreach (var linea in await Task.WhenAll(tareas)) Registro.Aviso(linea);
+    }
+
+    private async Task<DecisionCliente> OfrecerCerrarAsync(IReadOnlyList<InfoCliente> abiertos, CancellationToken ct)
     {
         // El mutex solo es una pista (no dice de qué proceso es): sin él es el caso de webo (retenida antes de arrancar);
         // con él, una radio que se quedó viva sin ventanas tras intentar salir.
         Registro.Info($"Mutex de instancia única de SC-Radio: {(_hayMutex() ? "existe" : "no existe")}");
+        await DiagnosticarAsync(abiertos, ct);
         _ui.Progreso(0, null);
         _ui.MarcarPaso(Paso.ScRadio, EstadoPaso.Error, "abierta sin ventana");
         var eleccion = await _ui.ElegirAsync(TextoNoSeVe, true, "Cerrarla y seguir", "Salir");
