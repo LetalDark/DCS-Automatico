@@ -9,7 +9,7 @@
     <AssemblyName>YokaiRadio</AssemblyName>
     <RootNamespace>YokaiRadio</RootNamespace>
     <ApplicationIcon>..\Yokai-SRS.ico</ApplicationIcon>
-    <Version>1.0.2</Version>
+    <Version>1.0.3</Version>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Product>Yokai Radio</Product>
     <AssemblyTitle>Yokai Radio</AssemblyTitle>
