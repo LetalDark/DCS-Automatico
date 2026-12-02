@@ -99,6 +99,62 @@ public class FavoritosTests
         Assert.Equal(2, r.Lineas.Count);
     }
 
+    // === Vaciar la contraseña de un favorito (1.0.6) ===
+
+    [Fact]
+    public void Vaciar_solo_las_filas_de_esa_direccion_y_no_toca_las_demas()
+    {
+        var (lineas, n) = Favoritos.VaciarContrasena(L("A,a.test,True,P1", "B,b.test,False,P2", "raro", "C,a.test:6000,False,P3"), "a.test");
+        Assert.Equal(1, n);
+        Assert.Equal(new[] { "A,a.test,True,", "B,b.test,False,P2", "raro", "C,a.test:6000,False,P3" }, lineas);
+    }
+
+    [Fact]
+    public void Vaciar_compara_como_SC_Radio_sin_mayusculas_y_con_puerto_5002_por_defecto()
+    {
+        var (lineas, n) = Favoritos.VaciarContrasena(L("A,A.Test,True,P1", "B, a.test:5002 ,False,P2"), "a.test");
+        Assert.Equal(2, n);
+        Assert.Equal(new[] { "A,A.Test,True,", "B, a.test:5002 ,False," }, lineas);
+    }
+
+    [Fact]
+    public void Vaciar_quita_tambien_lo_que_hubiera_despues_de_la_columna_4()
+    {
+        var (lineas, n) = Favoritos.VaciarContrasena(L("A,a.test,True,P,sobra"), "a.test");
+        Assert.Equal(1, n);
+        Assert.Equal(new[] { "A,a.test,True," }, lineas);
+    }
+
+    [Fact]
+    public void Vaciar_una_fila_sin_contrasena_o_sin_defecto_valido_no_cuenta()
+    {
+        var (lineas, n) = Favoritos.VaciarContrasena(L("A,a.test,True,", "B,a.test,True", "C,a.test,quiza,P"), "a.test");
+        Assert.Equal(0, n);
+        Assert.Equal(new[] { "A,a.test,True,", "B,a.test,True", "C,a.test,quiza,P" }, lineas);
+    }
+
+    [Fact]
+    public void Vaciar_en_archivo_reescribe_como_SC_Radio_y_sin_cambios_no_toca_el_archivo()
+    {
+        var c = Temporal();
+        try
+        {
+            var f = Path.Combine(c, "FavouriteServers.csv");
+            File.WriteAllText(f, "A,a.test,True,P1\r\nB,b.test,False,\r\n", new UTF8Encoding(false));
+            Assert.Equal(1, Favoritos.VaciarContrasenaEnArchivo(f, "a.test"));
+            var bytes = File.ReadAllBytes(f);
+            Assert.Equal("A,a.test,True,\r\nB,b.test,False,\r\n", new UTF8Encoding(false).GetString(bytes));
+            Assert.False(bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB);   // sin BOM
+            Assert.False(File.Exists(f + ".nuevo"));
+
+            var antes = File.GetLastWriteTimeUtc(f);
+            Assert.Equal(0, Favoritos.VaciarContrasenaEnArchivo(f, "a.test"));
+            Assert.Equal(antes, File.GetLastWriteTimeUtc(f));
+            Assert.Equal(0, Favoritos.VaciarContrasenaEnArchivo(Path.Combine(c, "no-existe.csv"), "a.test"));
+        }
+        finally { Directory.Delete(c, true); }
+    }
+
     // === Con archivos ===
 
     private static string Temporal()

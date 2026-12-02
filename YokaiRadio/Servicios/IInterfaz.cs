@@ -25,6 +25,13 @@ public interface IInterfaz
     void Progreso(double? fraccion, string? detalle);
     /// <summary>Muestra el texto y los botones y espera el elegido (indice). esError pinta el texto como error.</summary>
     Task<int> ElegirAsync(string texto, bool esError, params string[] botones);
+    /// <summary>Lo que devuelve <see cref="ElegirOAjustesAsync"/> si se pulsa "Ajustes" en lugar de un botón.</summary>
+    const int EleccionAjustes = -1;
+    /// <summary>
+    /// Como <see cref="ElegirAsync"/>, pero pulsar "Ajustes" mientras se espera también responde: devuelve <see cref="EleccionAjustes"/>
+    /// y deja la petición pendiente para <see cref="TomarAjustes"/> (el enlace no se queda esperando a que se pulse un botón).
+    /// </summary>
+    Task<int> ElegirOAjustesAsync(string texto, bool esError, params string[] botones);
     /// <summary>
     /// Muestra el texto con una caja de contraseña y [Guardar]/[Ahora no]. Devuelve la contraseña escrita, o null si se
     /// elige [Ahora no] o se guarda con la caja vacía (como el Enter vacío del ps1). Nunca se registra.
