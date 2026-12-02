@@ -89,5 +89,60 @@ public static class Favoritos
         return resultado;
     }
 
+    /// <summary>Misma regla que SC-Radio (ScRadioSameAddress): sin distinguir mayúsculas y con el puerto 5002 por defecto.</summary>
+    private static string NormalizarDireccion(string direccion)
+    {
+        var d = direccion.Trim();
+        return d.Contains(':') ? d : d + ":5002";
+    }
+
+    /// <summary>
+    /// Vacía la contraseña (columna 4) de las filas con esa dirección; el resto de filas no se toca. SC-Radio usa la del favorito
+    /// antes que la del launcher, así que una contraseña rechazada se quita para no pisar la que se pida después. Devuelve las
+    /// líneas nuevas y cuántas filas se vaciaron. Nunca devuelve ni registra el valor vaciado.
+    /// </summary>
+    public static (List<string> Lineas, int Vaciadas) VaciarContrasena(IEnumerable<string> lineas, string direccion)
+    {
+        var salida = new List<string>();
+        var vaciadas = 0;
+        var buscada = NormalizarDireccion(direccion);
+        foreach (var linea in lineas)
+        {
+            var p = linea.Split(',');
+            if (p.Length >= 4 && bool.TryParse(p[2], out _)
+                && NormalizarDireccion(p[1]).Equals(buscada, StringComparison.OrdinalIgnoreCase) && p[3].Trim().Length > 0)
+            {
+                salida.Add($"{p[0]},{p[1]},{p[2]},"); // como lo escribe SC-Radio: cuatro columnas, la última vacía
+                vaciadas++;
+            }
+            else salida.Add(linea);
+        }
+        return (salida, vaciadas);
+    }
+
+    /// <summary>
+    /// Vacía en el archivo la contraseña de los favoritos con esa dirección (SC-Radio debe estar cerrado: reescribe el archivo
+    /// entero en cada cambio). Mismo formato que SC-Radio (UTF-8 sin BOM, CRLF) y sustitución de una vez. Devuelve cuántas filas
+    /// se vaciaron; 0 si no había nada que vaciar. Si no se puede leer o escribir, lanza (el llamador decide).
+    /// </summary>
+    public static int VaciarContrasenaEnArchivo(string archivo, string direccion)
+    {
+        if (!File.Exists(archivo)) return 0;
+        var (lineas, vaciadas) = VaciarContrasena(File.ReadAllLines(archivo, Utf8), direccion);
+        if (vaciadas == 0) return 0;
+        var temporal = archivo + ".nuevo";
+        try
+        {
+            File.WriteAllText(temporal, string.Join("\r\n", lineas) + "\r\n", Utf8);
+            File.Move(temporal, archivo, overwrite: true);
+        }
+        catch
+        {
+            try { File.Delete(temporal); } catch (Exception) { }
+            throw;
+        }
+        return vaciadas;
+    }
+
     private static bool EsVerdadero(string campo) => campo.Trim().Equals("True", StringComparison.OrdinalIgnoreCase);
 }

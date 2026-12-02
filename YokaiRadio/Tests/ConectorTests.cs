@@ -33,6 +33,14 @@ internal sealed class InterfazFalsa : IInterfaz
         AlPreguntar?.Invoke();
         return Task.FromResult(Elecciones.Count > 0 ? Elecciones.Dequeue() : botones.Length - 1);
     }
+    /// <summary>Como la ventana real: si "Ajustes" está pulsado (o se pulsa al mostrar la pregunta) responde Ajustes sin esperar un botón.</summary>
+    public Task<int> ElegirOAjustesAsync(string texto, bool esError, params string[] botones)
+    {
+        Avisos.Add((texto, esError, botones));
+        AlPreguntar?.Invoke();
+        if (AjustesSolicitados) return Task.FromResult(IInterfaz.EleccionAjustes);
+        return Task.FromResult(Elecciones.Count > 0 ? Elecciones.Dequeue() : botones.Length - 1);
+    }
     public Task<string?> PedirContrasenaAsync(string texto) { Preguntas++; UltimaPregunta = texto; return Task.FromResult(Respuesta); }
     public Task<DatosConexion?> PedirDatosAsync(SolicitudDatos solicitud)
     {
@@ -724,23 +732,125 @@ public class ConectorTests : IDisposable
         Assert.Equal("Contraseña incorrecta", _ui.Solicitudes[1].Aviso);
     }
 
+    private string TextoCsv() => File.ReadAllText(Path.Combine(_cliente, "FavouriteServers.csv"));
+
     [Fact]
-    public async Task Sc4_contrasena_del_favorito_rechazada_no_toca_el_dat_y_ofrece_abrir_la_radio_sin_conectar()
+    public async Task Sc4_contrasena_del_favorito_rechazada_se_vacia_se_pide_en_la_ventana_y_conecta_con_la_nueva()
+    {
+        Csv("Otro,10.0.0.9:5002,False,otra-clave-inventada", "Prueba,127.0.0.1:5002,True,clave-del-favorito");
+        CfgNombre("Piloto");
+        _lineasPorIntento = new[] { Mala, Bien };
+        _ui.RespuestasDatos.Enqueue(Datos(null, Escrita));
+        var r = await Ejecutar(Sc4);
+
+        Assert.True(r.Correcto); Assert.Null(r.Mensaje);
+        Assert.Equal(2, _lanzamientos.Count);
+        Assert.Null(Entorno(_lanzamientos[0]));                    // la primera vez, la del favorito (no va por el entorno)
+        Assert.Equal(Escrita, Entorno(_lanzamientos[1]));          // la segunda, la nueva, por el entorno
+        var s = Assert.Single(_ui.Solicitudes);                    // misma pantalla que con la guardada del launcher
+        Assert.Equal("Contraseña incorrecta", s.Aviso);
+        Assert.False(s.PedirNombre); Assert.True(s.PedirContrasena); Assert.False(s.ContrasenaOpcional);
+        Assert.Equal("Salir", s.BotonSecundario);
+        Assert.Empty(_ui.Avisos);                                  // sin "Abrir SC-Radio" ni mandar a Ajustes > Servidores
+        Assert.Equal(Escrita, ContrasenaEam.Leer(Dat, out _));
+        // Una sola fuente: la del launcher. La columna 4 del favorito queda vacía y las demás filas no se tocan.
+        Assert.DoesNotContain("clave-del-favorito", TextoCsv());
+        Assert.Equal("Otro,10.0.0.9:5002,False,otra-clave-inventada\r\nPrueba,127.0.0.1:5002,True,\r\n", TextoCsv());
+        Assert.Equal(1, _ui.Ocultada);                             // la ventana solo se oculta al conectar de verdad
+    }
+
+    [Fact]
+    public async Task Sc4_favorito_rechazado_con_otra_guardada_en_el_launcher_la_prueba_y_si_falla_tambien_pide()
+    {
+        Csv("Prueba,127.0.0.1:5002,True,clave-del-favorito");
+        CfgNombre("Piloto");
+        ContrasenaEam.Guardar(Dat, Guardada);
+        _lineasPorIntento = new[] { Mala, Mala, Bien };
+        _ui.RespuestasDatos.Enqueue(Datos(null, Escrita));
+        var r = await Ejecutar(Sc4);
+
+        Assert.True(r.Correcto);
+        Assert.Equal(3, _lanzamientos.Count);
+        Assert.Null(Entorno(_lanzamientos[0]));
+        Assert.Equal(Guardada, Entorno(_lanzamientos[1]));         // sin favorito mandando, manda la del launcher
+        Assert.Equal(Escrita, Entorno(_lanzamientos[2]));
+        Assert.Equal("Contraseña incorrecta", Assert.Single(_ui.Solicitudes).Aviso);
+        Assert.Equal(Escrita, ContrasenaEam.Leer(Dat, out _));
+    }
+
+    [Fact]
+    public async Task Sc4_favorito_rechazado_y_el_usuario_sale_deja_el_favorito_vacio_y_una_sola_radio_lanzada()
+    {
+        Csv("Prueba,127.0.0.1:5002,True,clave-del-favorito");
+        CfgNombre("Piloto");
+        _lineaDelFork = Mala;
+        _ui.RespuestasDatos.Enqueue(null); // [Salir]
+        var r = await Ejecutar(Sc4);
+
+        Assert.False(r.Correcto); Assert.True(r.UsuarioSalio);
+        Assert.Single(_lanzamientos);
+        Assert.False(File.Exists(Dat));
+        Assert.Equal("Prueba,127.0.0.1:5002,True,\r\n", TextoCsv());
+    }
+
+    [Fact]
+    public async Task Sc4_favorito_rechazado_vacia_tambien_otra_fila_con_la_misma_direccion_y_normaliza_el_puerto()
+    {
+        // SC-Radio busca la contraseña por dirección (puerto 5002 por defecto): una fila hermana con clave seguiría contradiciendo.
+        Csv("A,127.0.0.1,True,clave-a", "B,127.0.0.1:5002,False,clave-b", "C,127.0.0.1:6000,False,clave-c");
+        CfgNombre("Piloto");
+        _lineasPorIntento = new[] { Mala, Bien };
+        _ui.RespuestasDatos.Enqueue(Datos(null, Escrita));
+        var r = await Ejecutar(Sc4);
+
+        Assert.True(r.Correcto);
+        Assert.Equal("A,127.0.0.1,True,\r\nB,127.0.0.1:5002,False,\r\nC,127.0.0.1:6000,False,clave-c\r\n", TextoCsv());
+    }
+
+    [Fact]
+    public async Task Sc4_favorito_rechazado_con_el_csv_de_solo_lectura_no_puede_vaciarlo_y_ofrece_abrir_la_radio_como_antes()
     {
         Csv("Prueba,127.0.0.1:5002,True,clave-del-favorito");
         CfgNombre("Piloto");
         ContrasenaEam.Guardar(Dat, Guardada);
         _lineaDelFork = Mala;
         _ui.Elecciones.Enqueue(0); // [Abrir SC-Radio]
+        var csv = Path.Combine(_cliente, "FavouriteServers.csv");
+        File.SetAttributes(csv, FileAttributes.ReadOnly);
+        try
+        {
+            var r = await Ejecutar(Sc4);
+
+            var aviso = Assert.Single(_ui.Avisos);
+            Assert.Equal(new[] { "Abrir SC-Radio", "Salir" }, aviso.Botones);
+            Assert.Contains("Ajustes > Servidores", aviso.Texto);
+            Assert.True(File.Exists(Dat));
+            Assert.Equal(2, _lanzamientos.Count);
+            Assert.Empty(_lanzamientos[1].ArgumentList);   // la segunda vez, abierta a la vista y sin conectar
+            Assert.True(r.Correcto);
+            Assert.Empty(_ui.Solicitudes);                 // no se entra en un bucle de peticiones
+            Assert.Contains("clave-del-favorito", TextoCsv());
+            Assert.Equal(1, _ui.AjustesOcultados);         // y "Ajustes" no se ofrece: aquí no arregla nada
+            Assert.False(File.Exists(csv + ".nuevo"));
+        }
+        finally { File.SetAttributes(csv, FileAttributes.Normal); }
+    }
+
+    [Fact]
+    public async Task Sc4_favorito_sin_contrasena_rechazada_sigue_igual_que_antes_sin_tocar_el_csv()
+    {
+        Csv("Prueba,127.0.0.1:5002,True,");
+        CfgNombre("Piloto");
+        ContrasenaEam.Guardar(Dat, Guardada);
+        _lineasPorIntento = new[] { Mala, Bien };
+        _ui.RespuestasDatos.Enqueue(Datos(null, Escrita));
+        var antes = TextoCsv();
         var r = await Ejecutar(Sc4);
 
-        var aviso = Assert.Single(_ui.Avisos);
-        Assert.Equal(new[] { "Abrir SC-Radio", "Salir" }, aviso.Botones);
-        Assert.Contains("Ajustes > Servidores", aviso.Texto);
-        Assert.True(File.Exists(Dat));
-        Assert.Equal(2, _lanzamientos.Count);
-        Assert.Empty(_lanzamientos[1].ArgumentList);   // la segunda vez, abierta a la vista y sin conectar
         Assert.True(r.Correcto);
+        Assert.Equal("Contraseña incorrecta", Assert.Single(_ui.Solicitudes).Aviso);
+        Assert.Equal(antes, TextoCsv());
+        Assert.Equal(Escrita, ContrasenaEam.Leer(Dat, out _));
     }
 
     [Theory]
@@ -1135,21 +1245,42 @@ public class ConectorTests : IDisposable
     }
 
     [Fact]
-    public async Task Sc4_Ajustes_pulsado_en_un_aviso_de_error_se_atiende_al_pulsar_Reintentar()
+    public async Task Sc4_Ajustes_pulsado_en_un_aviso_de_error_se_abre_al_momento_sin_pulsar_Reintentar()
     {
         Csv("Prueba,127.0.0.1:5002,True,");
         CfgNombre("Piloto");
         ContrasenaEam.Guardar(Dat, Guardada);
         _lineasPorIntento = new[] { "no disponible (servidor inaccesible: sin conexion, sin red o version incompatible)", Bien };
-        _ui.Elecciones.Enqueue(0);                             // [Reintentar]
         _ui.AlPreguntar = () => _ui.AjustesSolicitados = true; // en la pantalla de error pulsa Ajustes
         _ui.RespuestasDatos.Enqueue(null);                     // y en Ajustes, [Cancelar]
         var r = await Ejecutar(Sc4);
 
         Assert.True(r.Correcto);
         Assert.Equal(2, _lanzamientos.Count);
+        Assert.Equal(new[] { "Reintentar", "Salir" }, Assert.Single(_ui.Avisos).Botones);
+        Assert.Empty(_ui.Elecciones);                          // nadie pulsó [Reintentar]: Ajustes respondió por sí solo
         var s = Assert.Single(_ui.Solicitudes);
         Assert.Equal("Cancelar", s.BotonSecundario);
+        Assert.Equal(1, _ui.AjustesTomados);
         Assert.Equal(Guardada, Entorno(_lanzamientos[1]));
+    }
+
+    [Fact]
+    public async Task Sc4_Ajustes_pulsado_cuando_no_se_pudo_abrir_la_radio_se_abre_al_momento()
+    {
+        Csv("Prueba,127.0.0.1:5002,True,");
+        CfgNombre("Piloto");
+        ContrasenaEam.Guardar(Dat, Guardada);
+        var intentos = 0;
+        var c = new Conector(_ui, new Opciones(), iniciar: psi => { if (intentos++ == 0) throw new InvalidOperationException("no abre"); return Iniciar(psi); },
+            ahora: () => _t, esperar: (d, _) => Pausa(d));
+        _lineaDelFork = Bien;
+        _ui.AlPreguntar = () => _ui.AjustesSolicitados = true;
+        _ui.RespuestasDatos.Enqueue(null);                     // [Cancelar] en Ajustes
+        var r = await c.EjecutarAsync(Exe, Sc4, CancellationToken.None);
+
+        Assert.True(r.Correcto);
+        Assert.Equal(1, _ui.AjustesTomados);
+        Assert.Single(_ui.Solicitudes);
     }
 }

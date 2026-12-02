@@ -117,7 +117,14 @@ public partial class MainWindow : Window, IInterfaz
         BotonCerrar.IsEnabled = !bloquear;
     }
 
-    public Task<int> ElegirAsync(string texto, bool esError, params string[] botones)
+    public Task<int> ElegirAsync(string texto, bool esError, params string[] botones) => Elegir(texto, esError, botones, false);
+
+    public Task<int> ElegirOAjustesAsync(string texto, bool esError, params string[] botones) => Elegir(texto, esError, botones, true);
+
+    // Pregunta abierta que también responde "Ajustes" (null = ninguna, o una que no lo admite).
+    private TaskCompletionSource<int>? _eleccionConAjustes;
+
+    private Task<int> Elegir(string texto, bool esError, string[] botones, bool admiteAjustes)
     {
         Progreso(0, null); // esperando al usuario: la barra no corre
         TextoEstado.Foreground = esError ? (Brush)FindResource("Acento") : (Brush)FindResource("Texto");
@@ -126,12 +133,16 @@ public partial class MainWindow : Window, IInterfaz
         Registro.Info($"Pregunta/aviso: {texto.Replace('\n', ' ')} [{string.Join(" / ", botones)}]");
 
         var tcs = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _eleccionConAjustes = admiteAjustes ? tcs : null;
         PonerBotones(botones, indice =>
         {
             Registro.Info($"Elegido: {botones[indice]}");
             EnlaceDetalles.Visibility = Visibility.Collapsed;
+            _eleccionConAjustes = null;
             tcs.TrySetResult(indice);
         });
+        // "Ajustes" ya estaba pulsado al llegar aquí (p. ej. durante la espera anterior): responde de inmediato.
+        if (admiteAjustes && AjustesSolicitados) ResponderConAjustes();
         return tcs.Task;
     }
 
@@ -290,6 +301,19 @@ public partial class MainWindow : Window, IInterfaz
         EnlaceAjustes.Opacity = 0.6;
         EnlaceAjustes.Content = "Ajustes: se abren enseguida";
         Registro.Info("Ajustes pedidos");
+        ResponderConAjustes();
+    }
+
+    /// <summary>Si hay una pregunta abierta que admite "Ajustes", la cierra con <see cref="IInterfaz.EleccionAjustes"/> (sin los botones).</summary>
+    private void ResponderConAjustes()
+    {
+        var tcs = _eleccionConAjustes;
+        if (tcs is null) return;
+        _eleccionConAjustes = null;
+        Botones.Visibility = Visibility.Collapsed;
+        Botones.Children.Clear();
+        EnlaceDetalles.Visibility = Visibility.Collapsed;
+        tcs.TrySetResult(IInterfaz.EleccionAjustes);
     }
 
     public void Ocultar()

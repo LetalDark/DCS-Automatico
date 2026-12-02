@@ -279,7 +279,7 @@ public sealed class Conector
             catch (Exception ex)
             {
                 Registro.Error($"No se pudo abrir SC-Radio: {ex.Message}");
-                if (await PreguntarAsync($"No se pudo abrir SC-Radio: {ex.Message}", "Reintentar", "Salir") == 0) continue;
+                if (await PreguntarAsync($"No se pudo abrir SC-Radio: {ex.Message}", "Reintentar", "Salir") is 0 or Ajustes) continue;
                 return Terminar(false, null, usuarioSalio: true);
             }
             Registro.Info($"SC-Radio lanzado (oculto): {exe} {string.Join(' ', args)}");
@@ -348,6 +348,17 @@ public sealed class Conector
                 continue;
             }
 
+            // La contraseña rechazada era la del favorito de SC-Radio. SC-Radio usa la del favorito antes que la del launcher, así que
+            // se vacía en el archivo (SC-Radio ya ha salido) y, a partir de aquí, manda la del launcher: se pide en esta ventana igual
+            // que la guardada. Si no se puede vaciar, se queda como antes (abrir SC-Radio para cambiarla allí).
+            if (resultado == Conexion.ResultadoEam.ContrasenaIncorrecta && fav is not null && VaciarContrasenaDelFavorito(carpeta, fav))
+            {
+                fav = fav with { TienePass = false };
+                necesitaClave = true;
+                aviso = AvisoContrasenaIncorrecta;
+                continue;
+            }
+
             string mensaje;
             var abrirSinConectar = false; // el fallo se arregla dentro de SC-Radio: se ofrece abrirla (visible, sin conectar)
             var sinReintento = false;     // baneado o expulsado: reintentar no sirve y abrir la radio sin conectar tampoco
@@ -408,24 +419,46 @@ public sealed class Conector
             }
             if (abrirSinConectar)
             {
+                _ui.OcultarAjustes(); // el arreglo está dentro de SC-Radio: cambiar nombre o contraseña aquí no lo resuelve
                 if (await PreguntarAsync(mensaje, "Abrir SC-Radio", "Salir") != 0) return Terminar(false, null, usuarioSalio: true);
                 var fallo = await AbrirAsync(exe, carpeta, Array.Empty<string>(), null, ct);
                 return fallo is null ? Terminar(true, null) : Terminar(false, fallo);
             }
-            if (await PreguntarAsync(mensaje, "Reintentar", "Salir") == 0)
+            if (await PreguntarAsync(mensaje, "Reintentar", "Salir") is 0 or Ajustes)
             {
                 _ui.MarcarPaso(Paso.Radio, EstadoPaso.Activo);
-                continue;
+                continue; // con Ajustes, arriba se toma la petición y se muestran las cajas
             }
             return Terminar(false, null, usuarioSalio: true);
         }
     }
 
+    /// <summary>Valor que devuelve <see cref="PreguntarAsync"/> si se pulsa "Ajustes" en vez de un botón.</summary>
+    private const int Ajustes = IInterfaz.EleccionAjustes;
+
+    /// <summary>Pregunta con botones; "Ajustes" también responde (devuelve <see cref="Ajustes"/> y la petición queda para <c>TomarAjustes</c>).</summary>
     private async Task<int> PreguntarAsync(string texto, params string[] botones)
     {
         _ui.MarcarPaso(Paso.Radio, EstadoPaso.Error);
         _ui.Mostrar();
-        return await _ui.ElegirAsync(texto, true, botones);
+        return await _ui.ElegirOAjustesAsync(texto, true, botones);
+    }
+
+    /// <summary>Vacía la contraseña del favorito rechazado en FavouriteServers.csv. False si no había nada que vaciar o no se pudo.</summary>
+    private static bool VaciarContrasenaDelFavorito(string carpeta, Favorito fav)
+    {
+        try
+        {
+            var filas = Favoritos.VaciarContrasenaEnArchivo(Path.Combine(carpeta, "FavouriteServers.csv"), fav.Direccion);
+            if (filas == 0) return false;
+            Registro.Aviso($"La contraseña del favorito '{fav.Nombre}' no es correcta: se vacía en SC-Radio y se pide de nuevo aquí");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Registro.Error($"No se pudo vaciar la contraseña del favorito: {ex.GetType().Name}");
+            return false;
+        }
     }
 
     /// <summary>Espera unos segundos a que el proceso que lanzamos salga solo (nada si ya estaba colgado) y, si no, lo cierra (solo ese). Lo libera.</summary>
