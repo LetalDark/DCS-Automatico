@@ -49,6 +49,12 @@ internal sealed class InterfazFalsa : IInterfaz
         return Task.FromResult(RespuestasDatos.Dequeue());
     }
     public void OcultarAjustes() => AjustesOcultados++;
+    /// <summary>El botón suelto que está a la vista (null = ninguno) y los que se han ofrecido.</summary>
+    public Action? Boton;
+    public readonly List<string> Ofrecidos = new();
+    public void OfrecerBoton(string texto, Action alPulsar) { Ofrecidos.Add(texto); Boton = alPulsar; }
+    public void QuitarBoton() => Boton = null;
+    public void Pulsar() { var alPulsar = Boton!; Boton = null; alPulsar(); }
     public void BloquearCierre(bool bloquear) { }
     public void Ocultar() => Ocultada++;
     public void Mostrar() => Mostrada++;

@@ -10,7 +10,8 @@ public enum AccionInstalacion
     Nada,
     Instalar,
     SustituirOficial,
-    PreguntarActualizar,
+    /// <summary>Hay otra version de SC-Radio: se instala sola, sin preguntar.</summary>
+    Actualizar,
 }
 
 /// <summary>Funciones puras de version (sin red ni disco). Replican la decision de SRS-Launcher.ps1.</summary>
@@ -22,7 +23,7 @@ public static class Versiones
 
     /// <summary>
     /// Misma logica y mismo orden que el ps1: -Reinstalar, no instalado, version oficial (se sustituye sin preguntar),
-    /// version distinta de la ultima (se pregunta). Las dos ultimas solo si se pudo saber la ultima version.
+    /// version distinta de la ultima (se actualiza sola; el ps1 preguntaba). Las dos ultimas solo si se pudo saber la ultima version.
     /// La comparacion de versiones es por texto sin distinguir mayusculas, como el -ne de PowerShell.
     /// </summary>
     public static AccionInstalacion Decidir(bool reinstalar, bool instalado, string? versionInstalada, bool ultimaConocida, string? versionUltima)
@@ -31,7 +32,7 @@ public static class Versiones
         if (!instalado) return AccionInstalacion.Instalar;
         if (ultimaConocida && !EsScRadio(versionInstalada)) return AccionInstalacion.SustituirOficial;
         if (ultimaConocida && !string.Equals(versionInstalada, versionUltima, StringComparison.OrdinalIgnoreCase))
-            return AccionInstalacion.PreguntarActualizar;
+            return AccionInstalacion.Actualizar;
         return AccionInstalacion.Nada;
     }
 

@@ -40,7 +40,7 @@ public class VersionesTests
 
     [Fact]
     public void Version_distinta_pregunta() =>
-        Assert.Equal(AccionInstalacion.PreguntarActualizar, Versiones.Decidir(false, true, "2.4.1.0-sc.2", true, "2.4.1.0-sc.3"));
+        Assert.Equal(AccionInstalacion.Actualizar, Versiones.Decidir(false, true, "2.4.1.0-sc.2", true, "2.4.1.0-sc.3"));
 
     [Fact]
     public void Misma_version_no_hace_nada()
