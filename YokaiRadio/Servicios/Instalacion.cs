@@ -56,7 +56,8 @@ public sealed class Instalacion
 
     /// <summary>
     /// Extrae de un paquete ligero los archivos pedidos a <see cref="CarpetaPaquete"/> y comprueba tamaño y SHA-256 de cada uno.
-    /// Lanza si falta alguno o no coincide. Los nombres de destino salen de la lista (ya validada), nunca del ZIP.
+    /// <see cref="InvalidDataException"/> si el ZIP está mal (roto, falta alguno o no coincide); otra excepción es un fallo de este PC.
+    /// Los nombres de destino salen de la lista (ya validada), nunca del ZIP.
     /// </summary>
     public void Preparar(string zip, IReadOnlyList<ArchivoPaquete> archivos, CancellationToken ct)
     {
@@ -75,6 +76,8 @@ public sealed class Instalacion
             var destino = Ruta(CarpetaPaquete, a);
             Directory.CreateDirectory(Path.GetDirectoryName(destino)!);
             entrada.ExtractToFile(destino, overwrite: true);
+            if (!File.Exists(destino)) // p. ej. un antivirus: no es culpa del paquete
+                throw new IOException($"{a.Ruta} ha desaparecido al extraerlo");
             if (!Coincide(destino, a))
                 throw new InvalidDataException($"{a.Ruta} no coincide con su SHA-256");
         }
@@ -257,11 +260,11 @@ public sealed class Instalacion
         Registro.Info($"Unblock-File completado ({cuantos} archivos tenían la marca)");
     }
 
-    /// <summary>Borra los ZIP de SC-Radio (completo y ligeros) de temp (ya instalado, no hace falta guardarlos).</summary>
+    /// <summary>Borra de temp los ZIP de SC-Radio (completo y ligeros) y los trozos a medias (ya instalado, no hace falta guardarlos).</summary>
     public void BorrarZips()
     {
         if (!Directory.Exists(CarpetaTemp)) return;
-        var patrones = new[] { "DCS-SimpleRadioStandalone-*.zip", "SC-Radio-Client-*.zip", "SC-Radio-Exe-*.zip" };
+        var patrones = new[] { "DCS-SimpleRadioStandalone-*.zip", "SC-Radio-Client-*.zip", "SC-Radio-Exe-*.zip", "SC-Radio-*.zip.part" };
         foreach (var zip in patrones.SelectMany(p => Directory.GetFiles(CarpetaTemp, p)))
         {
             Registro.Info($"Borrando ZIP ya instalado/antiguo: {Path.GetFileName(zip)}");

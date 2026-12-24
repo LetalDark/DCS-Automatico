@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using System.Net;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -9,12 +10,33 @@ using YokaiRadio.Servicios;
 
 namespace YokaiRadio.Tests;
 
+/// <summary>Cuerpo que entrega <c>cuantos</c> bytes y se corta, como una conexión que se cae.</summary>
+internal sealed class CuerpoCortado(byte[] datos, int cuantos) : MemoryStream(datos, 0, cuantos)
+{
+    private void Cortar()
+    {
+        if (Position >= Length) throw new IOException("conexión cortada");
+    }
+    public override int Read(byte[] buffer, int offset, int count) { Cortar(); return base.Read(buffer, offset, count); }
+    public override int Read(Span<byte> buffer) { Cortar(); return base.Read(buffer); }
+    public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default) { Cortar(); return base.ReadAsync(buffer, ct); }
+    public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken ct) { Cortar(); return base.ReadAsync(buffer, offset, count, ct); }
+}
+
+/// <summary>Cómo contesta el GitHub falso a una petición con Range.</summary>
+internal enum ConRange { Tramo, Entero, OtroTramo, NoSatisfacible }
+
 /// <summary>GitHub simulado dentro del proceso (ni red ni puertos): sirve por el nombre del archivo y apunta lo que se le pide.</summary>
 internal sealed class GitHubFalso : HttpMessageHandler
 {
     public readonly Dictionary<string, byte[]> Archivos = new();
     public readonly List<string> Urls = new();
+    /// <summary>"desde" del Range de cada petición (null = sin Range), en el mismo orden que <see cref="Urls"/>.</summary>
+    public readonly List<long?> Rangos = new();
     public Action<string>? AlPedir;
+    /// <summary>Cortes pendientes por nombre: cuántos bytes entrega cada respuesta antes de caerse (una entrada por petición).</summary>
+    public readonly Dictionary<string, Queue<int>> Cortes = new();
+    public ConRange AlRango = ConRange.Tramo;
     public IEnumerable<string> Pedidos => Urls.Select(u => u[(u.LastIndexOf('/') + 1)..]);
 
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage peticion, CancellationToken ct)
@@ -22,13 +44,35 @@ internal sealed class GitHubFalso : HttpMessageHandler
         var url = peticion.RequestUri!.AbsoluteUri;
         Urls.Add(url);
         var nombre = url[(url.LastIndexOf('/') + 1)..];
+        var desde = peticion.Headers.Range?.Ranges.Single().From;
+        Rangos.Add(desde);
         AlPedir?.Invoke(nombre);
         ct.ThrowIfCancellationRequested();
-        var respuesta = Archivos.TryGetValue(nombre, out var bytes)
-            ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) }
-            : new HttpResponseMessage(HttpStatusCode.NotFound);
-        return Task.FromResult(respuesta);
+        if (!Archivos.TryGetValue(nombre, out var bytes)) return Responder(HttpStatusCode.NotFound, null);
+
+        var inicio = 0;
+        var estado = HttpStatusCode.OK;
+        ContentRangeHeaderValue? tramo = null;
+        if (desde is { } d && AlRango != ConRange.Entero)
+        {
+            if (AlRango == ConRange.NoSatisfacible || d >= bytes.Length)
+                return Responder(HttpStatusCode.RequestedRangeNotSatisfiable, null);
+            inicio = AlRango == ConRange.OtroTramo ? 0 : (int)d;
+            estado = HttpStatusCode.PartialContent;
+            tramo = new ContentRangeHeaderValue(inicio, bytes.Length - 1, bytes.Length);
+        }
+
+        var cuerpo = bytes[inicio..];
+        HttpContent contenido = Cortes.TryGetValue(nombre, out var cortes) && cortes.Count > 0
+            ? new StreamContent(new CuerpoCortado(cuerpo, Math.Min(cortes.Dequeue(), cuerpo.Length)))
+            : new ByteArrayContent(cuerpo);
+        contenido.Headers.ContentLength = cuerpo.Length;
+        if (tramo is not null) contenido.Headers.ContentRange = tramo;
+        return Responder(estado, contenido);
     }
+
+    private static Task<HttpResponseMessage> Responder(HttpStatusCode estado, HttpContent? contenido) =>
+        Task.FromResult(new HttpResponseMessage(estado) { Content = contenido ?? new ByteArrayContent(Array.Empty<byte>()) });
 }
 
 public class DescargasLigerasTests : IDisposable
@@ -53,6 +97,8 @@ public class DescargasLigerasTests : IDisposable
     private readonly InterfazFalsa _ui = new();
     private int _cierres;
     private bool _cierraBien = true;
+    private readonly List<TimeSpan> _esperas = new();
+    private Action? _alEsperar;
 
     /// <summary>La release nueva. El wav y la dll no cambian respecto a <see cref="Vieja"/> salvo que el test lo diga.</summary>
     private readonly Dictionary<string, string> _nueva = new() { [Exe] = "exe nuevo", [Dll] = "dll", [Wav] = "sonido" };
@@ -117,7 +163,14 @@ public class DescargasLigerasTests : IDisposable
     {
         var args = new[] { "--raiz", _raiz, "--repo", "prueba/fork" }.Concat(opciones);
         // Nunca el cierre real: cerraría la radio abierta en este PC.
-        var flujo = new Flujo(_ui, Opciones.Parsear(args), new HttpClient(_github), _ => { _cierres++; return Task.FromResult(_cierraBien); });
+        var flujo = new Flujo(_ui, Opciones.Parsear(args), new HttpClient(_github), _ => { _cierres++; return Task.FromResult(_cierraBien); },
+            (cuanto, token) =>
+            {
+                _esperas.Add(cuanto);
+                _alEsperar?.Invoke();
+                token.ThrowIfCancellationRequested();
+                return Task.CompletedTask;
+            });
         return flujo.InstalarAsync(new UltimaVersion(true, Version, null), ct);
     }
 
@@ -376,6 +429,221 @@ public class DescargasLigerasTests : IDisposable
         UsuarioIntacto();
         Assert.False(File.Exists(Path.Combine(_raiz, "..", "fuera.txt")));
         SinRestos();
+    }
+
+    // ---- fallos de red: nunca suben de tamaño
+
+    private byte[] ZipPublicado => _github.Archivos[ZipExe];
+    private string Parcial => Path.Combine(Temp, ZipExe + ".part");
+
+    private void Cortes(string nombre, params int[] bytes) => _github.Cortes[nombre] = new Queue<int>(bytes);
+
+    [Fact]
+    public async Task Corte_a_mitad_continua_donde_se_quedo()
+    {
+        Instalado(Vieja());
+        Publicar();
+        Cortes(ZipExe, 10, 20);
+        Assert.Null(await Instalar());
+        Assert.Equal(new[] { Json, ZipExe, ZipExe, ZipExe }, _github.Pedidos);
+        Assert.Equal(new long?[] { null, null, 10, 30 }, _github.Rangos);
+        Assert.Equal(new[] { Flujo.Espera, Flujo.Espera }, _esperas);
+        Es(_nueva);
+        UsuarioIntacto();
+        SinRestos();
+    }
+
+    [Theory]
+    [InlineData((int)ConRange.Entero)]          // 200 al Range: se aprovecha esa respuesta desde cero
+    [InlineData((int)ConRange.OtroTramo)]       // 206 con otro tramo: se vuelve a pedir sin Range
+    [InlineData((int)ConRange.NoSatisfacible)]  // 416: igual
+    public async Task Si_no_contesta_el_tramo_pedido_se_baja_desde_cero_sin_duplicar(int alRango)
+    {
+        Instalado(Vieja());
+        Publicar();
+        _github.AlRango = (ConRange)alRango;
+        Cortes(ZipExe, 10);
+        Assert.Null(await Instalar());
+        var pedidos = (ConRange)alRango == ConRange.Entero ? new long?[] { null, null, 10 } : new long?[] { null, null, 10, null };
+        Assert.Equal(pedidos, _github.Rangos);
+        Assert.DoesNotContain(ZipCliente, _github.Pedidos);
+        Es(_nueva); // con bytes duplicados el ZIP no valdría y habría subido de paquete
+        SinRestos();
+    }
+
+    [Fact]
+    public async Task Tres_cortes_seguidos_dan_error_sin_pedir_nada_mayor()
+    {
+        Instalado(Vieja());
+        Publicar();
+        Cortes(ZipExe, 10, 10, 10);
+        var motivo = await Instalar();
+        Assert.True(FalloCompleto(motivo), motivo);
+        Assert.Equal(new[] { Json, ZipExe, ZipExe, ZipExe }, _github.Pedidos);
+        Assert.Equal(2, _esperas.Count);
+        Es(Vieja());
+        Assert.Equal(0, _cierres);
+        UsuarioIntacto();
+        Assert.Equal(ZipPublicado[..30], File.ReadAllBytes(Parcial)); // queda para otra vez
+
+        // La siguiente vez se continúa desde ahí.
+        _github.Urls.Clear();
+        _github.Rangos.Clear();
+        Assert.Null(await Instalar());
+        Assert.Equal(new long?[] { null, 30 }, _github.Rangos);
+        Es(_nueva);
+        SinRestos();
+    }
+
+    [Theory]
+    [InlineData("sin conexion")]
+    [InlineData("tiempo agotado")]
+    [InlineData("503")]
+    [InlineData("403")]
+    public async Task Fallo_de_red_en_el_zip_no_sube_de_paquete(string caso)
+    {
+        Instalado(Vieja());
+        Publicar();
+        _github.AlPedir = nombre =>
+        {
+            if (nombre != ZipExe) return;
+            throw caso switch
+            {
+                "sin conexion" => new HttpRequestException("sin conexión"),
+                "tiempo agotado" => new TaskCanceledException(),
+                _ => new HttpRequestException(caso, null, (HttpStatusCode)int.Parse(caso)),
+            };
+        };
+        Assert.True(FalloCompleto(await Instalar()));
+        Assert.Equal(new[] { Json, ZipExe, ZipExe, ZipExe }, _github.Pedidos);
+        Es(Vieja());
+        Assert.Equal(0, _cierres);
+    }
+
+    [Theory]
+    [InlineData("sin conexion")]
+    [InlineData("tiempo agotado")]
+    public async Task Json_sin_respuesta_se_reintenta_y_da_error_sin_ir_al_zip_grande(string caso)
+    {
+        Instalado(Vieja());
+        Publicar();
+        _github.AlPedir = _ => throw (caso == "sin conexion" ? new HttpRequestException("sin conexión") : new TaskCanceledException());
+        Assert.True(FalloCompleto(await Instalar()));
+        Assert.Equal(new[] { Json, Json, Json }, _github.Pedidos);
+        Assert.Equal(2, _esperas.Count);
+        Es(Vieja());
+        Assert.Equal(0, _cierres);
+    }
+
+    [Fact]
+    public async Task Json_cortado_una_vez_se_reintenta_y_sigue()
+    {
+        Instalado(Vieja());
+        Publicar();
+        Cortes(Json, 10);
+        Assert.Null(await Instalar());
+        Assert.Equal(new[] { Json, Json, ZipExe }, _github.Pedidos);
+        Es(_nueva);
+    }
+
+    [Fact]
+    public async Task Zip_completo_cortado_se_reintenta_desde_cero()
+    {
+        Instalado(Vieja());
+        Publicar();
+        _github.Archivos.Remove(Json);
+        _github.Archivos[ZipCompleto] = new byte[100];
+        Cortes(ZipCompleto, 10, 10, 10);
+        Assert.True(FalloCompleto(await Instalar()));
+        Assert.Equal(new[] { Json, ZipCompleto, ZipCompleto, ZipCompleto }, _github.Pedidos);
+        Assert.All(_github.Rangos, Assert.Null);
+        Es(Vieja());
+        SinRestos();
+    }
+
+    [Theory]
+    [InlineData(Json)]
+    [InlineData(ZipExe)]
+    public async Task Cancelar_durante_la_espera_no_reintenta(string nombre)
+    {
+        Instalado(Vieja());
+        Publicar();
+        Cortes(nombre, 10);
+        using var cts = new CancellationTokenSource();
+        _alEsperar = cts.Cancel;
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Instalar(cts.Token));
+        Assert.Equal(nombre, _github.Pedidos.Last());
+        Assert.Single(_github.Pedidos, p => p == nombre);
+        Assert.Single(_esperas);
+        Es(Vieja());
+        Assert.Equal(0, _cierres);
+    }
+
+    [Fact]
+    public async Task Trozo_de_otra_version_no_se_usa()
+    {
+        Instalado(Vieja());
+        Publicar();
+        Directory.CreateDirectory(Temp);
+        File.WriteAllText(Path.Combine(Temp, "SC-Radio-Exe-2.5.0.0-sc.98.zip.part"), "de la versión anterior");
+        Assert.Null(await Instalar());
+        Assert.All(_github.Rangos, Assert.Null);
+        Es(_nueva);
+        SinRestos();
+    }
+
+    [Theory]
+    [InlineData(20)]   // trozo más corto que el archivo: se continúa, no cuadra y se baja entero
+    [InlineData(5000)] // más largo que el archivo: 416 y desde cero
+    public async Task Trozo_que_no_es_de_este_archivo_no_hace_subir_de_paquete(int largo)
+    {
+        Instalado(Vieja());
+        Publicar();
+        Directory.CreateDirectory(Temp);
+        File.WriteAllBytes(Parcial, Enumerable.Repeat((byte)7, largo).ToArray());
+        Assert.Null(await Instalar());
+        Assert.DoesNotContain(ZipCliente, _github.Pedidos);
+        Assert.Null(_github.Rangos.Last());
+        Es(_nueva);
+        SinRestos();
+    }
+
+    [Fact]
+    public async Task Paquete_malo_tras_continuar_se_baja_entero_antes_de_subir()
+    {
+        Instalado(Vieja());
+        Publicar();
+        _github.Archivos[ZipExe] = Zip(new Dictionary<string, string> { [Exe] = "exe MALO!" });
+        Cortes(ZipExe, 10);
+        Assert.Null(await Instalar());
+        Assert.Equal(new[] { Json, ZipExe, ZipExe, ZipExe, ZipCliente }, _github.Pedidos);
+        Assert.Equal(new long?[] { null, null, 10, null, null }, _github.Rangos);
+        Es(_nueva);
+        SinRestos();
+    }
+
+    [Fact]
+    public async Task Fallo_de_este_PC_al_extraer_no_sube_de_paquete_ni_atasca()
+    {
+        Instalado(Vieja());
+        Publicar();
+        Directory.CreateDirectory(Temp);
+        var estorbo = Path.Combine(Temp, "SC-Radio-paquete");
+        File.WriteAllText(estorbo, "un archivo donde iría la carpeta");
+        var zip = Path.Combine(Temp, ZipExe);
+
+        Assert.StartsWith("no se pudo extraer", await Instalar());
+        Assert.Equal(new[] { Json, ZipExe }, _github.Pedidos);
+        Assert.True(File.Exists(zip)); // recién bajado: se guarda
+        Assert.StartsWith("no se pudo extraer", await Instalar());
+        Assert.False(File.Exists(zip)); // ya era de antes: fuera, por si era él
+        Es(Vieja());
+        Assert.Equal(0, _cierres);
+
+        File.Delete(estorbo);
+        Assert.Null(await Instalar());
+        Es(_nueva);
+        Assert.DoesNotContain(ZipCliente, _github.Pedidos);
     }
 
     [Theory]
