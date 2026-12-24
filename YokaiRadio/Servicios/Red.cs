@@ -22,7 +22,7 @@ public static class Red
     /// <summary>Mismo minimo que el ps1: un ZIP de menos de 265 MB se considera corrupto.</summary>
     public const long TamanoMinimoZip = 265L * 1024 * 1024;
 
-    private static readonly HttpClient Http = CrearCliente();
+    internal static readonly HttpClient Http = CrearCliente();
 
     private static HttpClient CrearCliente()
     {
@@ -67,7 +67,11 @@ public static class Red
     /// Descarga a "destino.part" y lo renombra al terminar (asi un corte no deja un ZIP a medias que parezca valido).
     /// Cada lectura puede tardar como mucho 30 s. <paramref name="progreso"/> recibe (bytes hechos, total, bytes/s).
     /// </summary>
-    public static async Task<ResultadoDescarga> DescargarAsync(string url, string destino, IProgress<(long Hecho, long? Total, double Velocidad)> progreso, CancellationToken ct)
+    public static Task<ResultadoDescarga> DescargarAsync(string url, string destino, IProgress<(long Hecho, long? Total, double Velocidad)> progreso, CancellationToken ct) =>
+        DescargarAsync(Http, url, destino, progreso, ct);
+
+    /// <summary>Lo mismo con el cliente HTTP dado (las pruebas simulan GitHub sin red).</summary>
+    internal static async Task<ResultadoDescarga> DescargarAsync(HttpClient http, string url, string destino, IProgress<(long Hecho, long? Total, double Velocidad)> progreso, CancellationToken ct)
     {
         var parcial = destino + ".part";
         try
@@ -76,7 +80,7 @@ public static class Red
             Registro.Info($"Destino: {destino}");
             File.Delete(parcial);
 
-            using var respuesta = await Http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            using var respuesta = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             respuesta.EnsureSuccessStatusCode();
             var total = respuesta.Content.Headers.ContentLength;
             var reloj = Stopwatch.StartNew();
@@ -163,13 +167,16 @@ public static class Red
     /// Un archivo pequeño del repo (raw.githubusercontent.com, sin API) en memoria, 15 s como máximo. Nunca lanza salvo si se cancela
     /// desde fuera. <paramref name="Estado"/> es el HTTP si hubo respuesta y null si no (sin red, DNS, tiempo agotado).
     /// </summary>
-    public static async Task<RespuestaArchivo> DescargarBytesAsync(string url, CancellationToken ct)
+    public static Task<RespuestaArchivo> DescargarBytesAsync(string url, CancellationToken ct) => DescargarBytesAsync(Http, url, ct);
+
+    /// <summary>Lo mismo con el cliente HTTP dado (las pruebas simulan GitHub sin red).</summary>
+    internal static async Task<RespuestaArchivo> DescargarBytesAsync(HttpClient http, string url, CancellationToken ct)
     {
         try
         {
             using var limite = CancellationTokenSource.CreateLinkedTokenSource(ct);
             limite.CancelAfter(TimeSpan.FromSeconds(15));
-            using var respuesta = await Http.GetAsync(url, limite.Token).ConfigureAwait(false);
+            using var respuesta = await http.GetAsync(url, limite.Token).ConfigureAwait(false);
             var estado = (int)respuesta.StatusCode;
             if (!respuesta.IsSuccessStatusCode) return new RespuestaArchivo(null, estado, $"HTTP {estado} {respuesta.ReasonPhrase}");
             var bytes = await respuesta.Content.ReadAsByteArrayAsync(limite.Token).ConfigureAwait(false);

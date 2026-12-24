@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using YokaiRadio.Logica;
 
 namespace YokaiRadio.Servicios;
@@ -20,6 +21,92 @@ public sealed class Instalacion
     public string Cliente => Path.Combine(Raiz, "Client");
     public string ExeCliente => Path.Combine(Cliente, "SR-ClientRadio.exe");
     public string CarpetaTemp => Path.Combine(Raiz, "temp");
+    /// <summary>Donde se extrae y comprueba un paquete ligero antes de tocar la instalación (mismo disco: copiar es renombrar).</summary>
+    public string CarpetaPaquete => Path.Combine(CarpetaTemp, "SC-Radio-paquete");
+
+    private static string Ruta(string carpeta, ArchivoPaquete a) => Path.Combine(carpeta, a.Ruta.Replace('/', Path.DirectorySeparatorChar));
+
+    private static bool Coincide(string ruta, ArchivoPaquete a)
+    {
+        var info = new FileInfo(ruta);
+        if (!info.Exists || info.Length != a.Tamano) return false;
+        using var f = new FileStream(ruta, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        return string.Equals(Convert.ToHexString(SHA256.HashData(f)), a.Sha256, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>Los archivos de la lista que faltan o difieren (tamaño o SHA-256) en lo instalado. Solo lee. Uno ilegible cuenta como distinto.</summary>
+    public IReadOnlyList<ArchivoPaquete> Distintos(IReadOnlyList<ArchivoPaquete> lista, CancellationToken ct)
+    {
+        var distintos = new List<ArchivoPaquete>();
+        foreach (var a in lista)
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                if (!Coincide(Ruta(Raiz, a), a)) distintos.Add(a);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Registro.Aviso($"No se pudo leer {a.Ruta}: {ex.Message}");
+                distintos.Add(a);
+            }
+        }
+        return distintos;
+    }
+
+    /// <summary>
+    /// Extrae de un paquete ligero los archivos pedidos a <see cref="CarpetaPaquete"/> y comprueba tamaño y SHA-256 de cada uno.
+    /// Lanza si falta alguno o no coincide. Los nombres de destino salen de la lista (ya validada), nunca del ZIP.
+    /// </summary>
+    public void Preparar(string zip, IReadOnlyList<ArchivoPaquete> archivos, CancellationToken ct)
+    {
+        BorrarPaquete();
+        using var abierto = ZipFile.OpenRead(zip);
+        var entradas = new Dictionary<string, ZipArchiveEntry>(StringComparer.OrdinalIgnoreCase);
+        foreach (var e in abierto.Entries) entradas[e.FullName.Replace('\\', '/')] = e;
+
+        foreach (var a in archivos)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!entradas.TryGetValue(a.Ruta, out var entrada))
+                throw new InvalidDataException($"el paquete no trae {a.Ruta}");
+            if (entrada.Length != a.Tamano)
+                throw new InvalidDataException($"{a.Ruta} no tiene el tamaño esperado");
+            var destino = Ruta(CarpetaPaquete, a);
+            Directory.CreateDirectory(Path.GetDirectoryName(destino)!);
+            entrada.ExtractToFile(destino, overwrite: true);
+            if (!Coincide(destino, a))
+                throw new InvalidDataException($"{a.Ruta} no coincide con su SHA-256");
+        }
+        Registro.Info($"Paquete comprobado: {archivos.Count} archivos");
+    }
+
+    /// <summary>
+    /// Pone sobre la instalación lo preparado con <see cref="Preparar"/>, con SR-ClientRadio.exe el último: si se corta a medias, la
+    /// versión instalada sigue siendo la vieja y se reintenta. Solo toca los archivos de la lista.
+    /// </summary>
+    public void Copiar(IReadOnlyList<ArchivoPaquete> archivos)
+    {
+        foreach (var a in archivos.OrderBy(a => a.EsExe))
+        {
+            var destino = Ruta(Raiz, a);
+            Directory.CreateDirectory(Path.GetDirectoryName(destino)!);
+            File.Move(Ruta(CarpetaPaquete, a), destino, overwrite: true);
+        }
+        Registro.Info($"Copiados {archivos.Count} archivos");
+    }
+
+    public void BorrarPaquete()
+    {
+        try
+        {
+            if (Directory.Exists(CarpetaPaquete)) Directory.Delete(CarpetaPaquete, recursive: true);
+        }
+        catch (Exception ex)
+        {
+            Registro.Aviso($"No se pudo borrar {CarpetaPaquete}: {ex.Message}");
+        }
+    }
 
     public Instalacion(string? raizDePrueba)
     {
@@ -170,11 +257,12 @@ public sealed class Instalacion
         Registro.Info($"Unblock-File completado ({cuantos} archivos tenían la marca)");
     }
 
-    /// <summary>Borra los DCS-SimpleRadioStandalone-*.zip de temp (ya instalado, no hace falta guardarlos).</summary>
+    /// <summary>Borra los ZIP de SC-Radio (completo y ligeros) de temp (ya instalado, no hace falta guardarlos).</summary>
     public void BorrarZips()
     {
         if (!Directory.Exists(CarpetaTemp)) return;
-        foreach (var zip in Directory.EnumerateFiles(CarpetaTemp, "DCS-SimpleRadioStandalone-*.zip"))
+        var patrones = new[] { "DCS-SimpleRadioStandalone-*.zip", "SC-Radio-Client-*.zip", "SC-Radio-Exe-*.zip" };
+        foreach (var zip in patrones.SelectMany(p => Directory.GetFiles(CarpetaTemp, p)))
         {
             Registro.Info($"Borrando ZIP ya instalado/antiguo: {Path.GetFileName(zip)}");
             try { File.Delete(zip); } catch (Exception ex) { Registro.Aviso($"No se pudo borrar {zip}: {ex.Message}"); }

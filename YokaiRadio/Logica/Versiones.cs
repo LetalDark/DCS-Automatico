@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.IO;
+using System.Text.Json;
 
 namespace YokaiRadio.Logica;
 
@@ -50,10 +52,112 @@ public static class Versiones
 
     public static string NombreZip(string version) => $"DCS-SimpleRadioStandalone-{version}.zip";
 
-    public static string UrlDescarga(string repo, string version) =>
-        $"https://github.com/{repo}/releases/download/{version}/{NombreZip(version)}";
+    public static string UrlDescarga(string repo, string version) => UrlAsset(repo, version, NombreZip(version));
+
+    public static string UrlAsset(string repo, string version, string nombre) =>
+        $"https://github.com/{repo}/releases/download/{version}/{nombre}";
 
     public static string UrlUltima(string repo) => $"https://github.com/{repo}/releases/latest";
+}
+
+/// <summary>Los ZIP de una release, de menor a mayor: solo el exe, toda la carpeta Client y el paquete completo de siempre.</summary>
+public enum Paquete { Exe, Cliente, Completo }
+
+/// <summary>Un archivo de SC-Radio-Files-&lt;tag&gt;.json: ruta "Client/..." con '/', tamaño y SHA-256 en hexadecimal.</summary>
+public sealed record ArchivoPaquete(string Ruta, long Tamano, string Sha256)
+{
+    public bool EsExe => string.Equals(Ruta, Paquetes.RutaExe, StringComparison.OrdinalIgnoreCase);
+}
+
+/// <summary>Descargas ligeras (funciones puras): nombres de los archivos de la release, lista de archivos y qué ZIP bajar.</summary>
+public static class Paquetes
+{
+    public const string RutaExe = "Client/SR-ClientRadio.exe";
+
+    public static string Nombre(Paquete paquete, string version) => paquete switch
+    {
+        Paquete.Exe => $"SC-Radio-Exe-{version}.zip",
+        Paquete.Cliente => $"SC-Radio-Client-{version}.zip",
+        _ => Versiones.NombreZip(version),
+    };
+
+    public static string NombreLista(string version) => $"SC-Radio-Files-{version}.json";
+
+    /// <summary>
+    /// Ruta relativa que no puede salir de la carpeta de instalación: empieza por "Client/", separada con '/', sin "..", ".",
+    /// tramos vacíos, unidades ni caracteres que Windows no admite (o que recorta: punto o espacio finales).
+    /// </summary>
+    public static bool RutaValida(string? ruta)
+    {
+        if (ruta is null || !ruta.StartsWith("Client/", StringComparison.Ordinal)) return false;
+        var prohibidos = Path.GetInvalidFileNameChars(); // incluye '\\', ':' y los de control
+        return ruta.Split('/').All(t => t.Length > 0 && !t.EndsWith('.') && !t.EndsWith(' ') && t.IndexOfAny(prohibidos) < 0);
+    }
+
+    /// <summary>
+    /// Lee SC-Radio-Files-&lt;tag&gt;.json. Null (con el motivo) si no se entiende, es de otra versión, no lista el exe o alguna
+    /// entrada no vale: en ese caso no se usa nada de él.
+    /// </summary>
+    public static IReadOnlyList<ArchivoPaquete>? LeerLista(byte[] json, string version, out string motivo)
+    {
+        motivo = "";
+        try
+        {
+            var texto = json.AsMemory();
+            if (texto.Span.StartsWith("\uFEFF"u8)) texto = texto[3..];
+            using var doc = JsonDocument.Parse(texto);
+            var suya = doc.RootElement.GetProperty("version").GetString();
+            if (!string.Equals(suya, version, StringComparison.OrdinalIgnoreCase))
+            {
+                motivo = $"es de la versión '{suya}'";
+                return null;
+            }
+
+            var lista = new List<ArchivoPaquete>();
+            var vistas = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var e in doc.RootElement.GetProperty("files").EnumerateArray())
+            {
+                var ruta = e.GetProperty("path").GetString();
+                var tamano = e.GetProperty("size").GetInt64();
+                var hash = e.GetProperty("sha256").GetString();
+                if (!RutaValida(ruta) || !vistas.Add(ruta!))
+                {
+                    motivo = $"ruta no válida o repetida: '{ruta}'";
+                    return null;
+                }
+                if (tamano < 0 || hash is not { Length: 64 } || !hash.All(char.IsAsciiHexDigit))
+                {
+                    motivo = $"tamaño o SHA-256 no válidos en '{ruta}'";
+                    return null;
+                }
+                lista.Add(new ArchivoPaquete(ruta!, tamano, hash.ToLowerInvariant()));
+            }
+            if (!lista.Any(a => a.EsExe))
+            {
+                motivo = $"no lista {RutaExe}";
+                return null;
+            }
+            return lista;
+        }
+        catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException or FormatException)
+        {
+            motivo = ex.Message;
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Qué ZIP probar y en qué orden (si uno falla antes de tocar la instalación, el siguiente). <paramref name="distintos"/> son
+    /// las rutas de la lista que faltan o difieren en lo instalado. Sin lista, solo el completo. Si como mucho difiere el exe, el
+    /// del exe; con -Reinstalar (rehacer) se empieza por toda la carpeta Client.
+    /// </summary>
+    public static IReadOnlyList<Paquete> Orden(IReadOnlyList<ArchivoPaquete>? lista, IReadOnlyList<ArchivoPaquete> distintos, bool reinstalar)
+    {
+        if (lista is null) return new[] { Paquete.Completo };
+        return !reinstalar && distintos.All(a => a.EsExe)
+            ? new[] { Paquete.Exe, Paquete.Cliente, Paquete.Completo }
+            : new[] { Paquete.Cliente, Paquete.Completo };
+    }
 }
 
 /// <summary>Texto de progreso de descarga ("123 / 283 MB · 12 MB/s").</summary>
