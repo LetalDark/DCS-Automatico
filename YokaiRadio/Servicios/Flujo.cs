@@ -1,4 +1,5 @@
 using System.IO;
+using System.Net.Http;
 using System.Reflection;
 using YokaiRadio.Logica;
 
@@ -11,22 +12,38 @@ namespace YokaiRadio.Servicios;
 /// Entrega 1c: contraseña EAM, abrir SC-Radio y conectar (<see cref="Conector"/>).
 /// Entrega 2: antes de todo, el paso "Launcher" (<see cref="AutoActualizador"/>): si hay una release mayor, el exe se sustituye y se relanza.
 /// Entrega 1d: con SC-Radio >= sc.4, nombre y contraseña solo si faltan y, con contraseña incorrecta, repregunta sin que la radio se vea.
+/// 1.0.7: instalar o actualizar baja solo lo necesario (<see cref="Paquetes"/>).
 /// </summary>
 public sealed class Flujo
 {
     public const string RepoPorDefecto = "LetalDark/DCS-SimpleRadioStandalone";
+    /// <summary>Veces que se pide cada archivo si falla la red, y la espera entre ellas.</summary>
+    internal const int Intentos = 3;
+    internal static readonly TimeSpan Espera = TimeSpan.FromSeconds(3);
 
     private readonly IInterfaz _ui;
     private readonly Opciones _opciones;
     private readonly Instalacion _instalacion;
     private readonly string _repo;
+    private readonly HttpClient _http;
+    private readonly Func<CancellationToken, Task<bool>> _cerrarSrs;
+    private readonly Func<TimeSpan, CancellationToken, Task> _esperar;
 
-    public Flujo(IInterfaz ui, Opciones opciones)
+    public Flujo(IInterfaz ui, Opciones opciones) : this(ui, opciones, Red.Http, Instalacion.CerrarProcesosAsync, Task.Delay)
+    {
+    }
+
+    /// <summary>Para pruebas de <see cref="InstalarAsync"/>: GitHub falso, un cierre de SRS que no cierre las radios del PC y sin esperas.</summary>
+    internal Flujo(IInterfaz ui, Opciones opciones, HttpClient http, Func<CancellationToken, Task<bool>> cerrarSrs,
+        Func<TimeSpan, CancellationToken, Task> esperar)
     {
         _ui = ui;
         _opciones = opciones;
         _repo = opciones.Repo ?? RepoPorDefecto;
         _instalacion = new Instalacion(opciones.Raiz);
+        _http = http;
+        _cerrarSrs = cerrarSrs;
+        _esperar = esperar;
     }
 
     /// <summary>Devuelve cuando el usuario sale (o el launcher se cierra solo porque SRS ya estaba abierto).</summary>
@@ -256,8 +273,13 @@ public sealed class Flujo
         return true;
     }
 
-    /// <summary>Descarga, cierra procesos, extrae, desbloquea y limpia. Devuelve null si fue bien o el motivo si fallo.</summary>
-    private async Task<string?> InstalarAsync(UltimaVersion ultima, CancellationToken ct)
+    /// <summary>
+    /// Instala o actualiza SC-Radio bajando lo menos posible. Devuelve null si fue bien o el motivo si fallo.
+    /// Con la lista de archivos de la release (SC-Radio-Files-&lt;tag&gt;.json) se prueba el ZIP del exe o el de Client y, si ese
+    /// paquete está mal (404, roto o no coincide), el siguiente mayor. Sin lista, el ZIP completo. Un fallo de red nunca sube de
+    /// tamaño: se reintenta lo mismo y, si no hay manera, error sin tocar la instalación. Cancelar no pasa al siguiente.
+    /// </summary>
+    internal async Task<string?> InstalarAsync(UltimaVersion ultima, CancellationToken ct)
     {
         // Como el ps1: si no se supo la última versión, se vuelve a preguntar antes de rendirse.
         var version = ultima.Exito ? ultima.Version : null;
@@ -273,8 +295,152 @@ public sealed class Flujo
             return "no se pudo saber la última versión (sin conexión o GitHub no responde).";
         }
 
-        var url = Versiones.UrlDescarga(_repo, version);
         Directory.CreateDirectory(_instalacion.CarpetaTemp);
+        _instalacion.BorrarPaquetesHuerfanos();
+        // Que no se quede la pregunta de actualizar en pantalla mientras se mira qué hay que bajar.
+        _ui.Estado("Comprobando SC-Radio...");
+        _ui.Progreso(null, null);
+        var (lista, errorLista) = await LeerListaAsync(version, ct);
+        if (errorLista is not null) return errorLista;
+        IReadOnlyList<ArchivoPaquete> distintos = Array.Empty<ArchivoPaquete>();
+        if (lista is not null)
+        {
+            distintos = await Task.Run(() => _instalacion.Distintos(lista, ct), ct);
+            Registro.Info($"Comparación con lo instalado: {distintos.Count} de {lista.Count} archivos faltan o difieren: "
+                + string.Join(", ", distintos.Take(8).Select(a => a.Ruta)) + (distintos.Count > 8 ? "..." : ""));
+        }
+
+        try
+        {
+            var orden = Paquetes.Orden(lista, distintos, _opciones.Reinstalar);
+            // Un intento anterior pudo dejar en temp el ZIP de Client (p. ej. falló solo la copia del exe): antes de bajar el del
+            // exe se prueba con ese. Si no vale, el orden normal.
+            if (orden[0] == Paquete.Exe && File.Exists(Path.Combine(_instalacion.CarpetaTemp, Paquetes.Nombre(Paquete.Cliente, version))))
+            {
+                Registro.Info($"{Paquetes.Nombre(Paquete.Cliente, version)} ya está en temp: se prueba antes de bajar nada");
+                var (listo, error) = await PrepararAsync(version, Paquete.Cliente, lista!, ct, soloGuardado: true);
+                if (error is not null) return error;
+                if (listo) return await CerrarEInstalarAsync(version, () => _instalacion.Copiar(lista!), ct);
+            }
+
+            foreach (var paquete in orden)
+            {
+                ct.ThrowIfCancellationRequested();
+                Registro.Info($"Paquete: {Paquetes.Nombre(paquete, version)}");
+                if (paquete == Paquete.Completo) break;
+
+                IReadOnlyList<ArchivoPaquete> archivos = paquete == Paquete.Exe ? lista!.Where(a => a.EnZipDelExe).ToList() : lista!;
+                var (listo, error) = await PrepararAsync(version, paquete, archivos, ct);
+                if (error is not null) return error;
+                if (listo) return await CerrarEInstalarAsync(version, () => _instalacion.Copiar(archivos), ct);
+                Registro.Aviso($"{Paquetes.Nombre(paquete, version)} está mal: se prueba con el siguiente");
+            }
+        }
+        finally
+        {
+            _instalacion.BorrarPaquete();
+        }
+        return await InstalarCompletoAsync(version, ct);
+    }
+
+    /// <summary>
+    /// La lista de archivos de la release. Lista null y Error null = paquete completo (releases viejas sin ella, no se entiende o es de
+    /// otra versión). Error = no se pudo bajar por la red: no se sigue.
+    /// </summary>
+    private async Task<(IReadOnlyList<ArchivoPaquete>? Lista, string? Error)> LeerListaAsync(string version, CancellationToken ct)
+    {
+        var url = Versiones.UrlAsset(_repo, version, Paquetes.NombreLista(version));
+        for (var intento = 1; ; intento++)
+        {
+            var respuesta = await Red.DescargarBytesAsync(_http, url, ct);
+            ct.ThrowIfCancellationRequested();
+            if (respuesta.Exito)
+            {
+                var lista = Paquetes.LeerLista(respuesta.Bytes!, version, out var motivo);
+                if (lista is null) Registro.Aviso($"Lista de archivos no válida ({motivo}): paquete completo");
+                return (lista, null);
+            }
+            if (respuesta.Estado == 404)
+            {
+                Registro.Info("Sin lista de archivos en esta versión: paquete completo");
+                return (null, null);
+            }
+            Registro.Aviso($"Lista de archivos, intento {intento} de {Intentos}: {respuesta.Error}");
+            if (intento == Intentos) return (null, $"no se pudo descargar ({respuesta.Error}).");
+            await _esperar(Espera, ct);
+        }
+    }
+
+    /// <summary>
+    /// Baja un ZIP ligero y deja sus archivos extraídos y comprobados, sin tocar la instalación. Listo = preparado. Listo false sin
+    /// error = el paquete está mal (se puede probar el siguiente). Error = red o este PC: no se sigue con otro. Un ZIP que ya estaba
+    /// en temp o que se continuó desde un trozo y no pasa la comprobación se baja una vez más entero antes de dar el paquete por malo,
+    /// salvo con <paramref name="soloGuardado"/> (se prueba el que ya hay y, si no vale, se borra sin bajar nada).
+    /// </summary>
+    private async Task<(bool Listo, string? Error)> PrepararAsync(string version, Paquete paquete, IReadOnlyList<ArchivoPaquete> archivos,
+        CancellationToken ct, bool soloGuardado = false)
+    {
+        var nombre = Paquetes.Nombre(paquete, version);
+        var zip = Path.Combine(_instalacion.CarpetaTemp, nombre);
+        var repetido = false;
+        while (true)
+        {
+            var deAntes = File.Exists(zip);
+            if (!deAntes)
+            {
+                deAntes = File.Exists(zip + ".part");
+                var descarga = await DescargarAsync(version, nombre, zip, continuar: true, ct);
+                if (descarga.NoExiste) return (false, null);
+                if (!descarga.Exito) return (false, $"no se pudo descargar ({descarga.Error}).");
+                deAntes |= descarga.Continuada;
+            }
+            try
+            {
+                _ui.Progreso(null, null);
+                _ui.Estado($"Instalando SC-Radio {version}...");
+                await Task.Run(() => _instalacion.Preparar(zip, archivos, ct), ct);
+                return (true, null);
+            }
+            catch (Exception ex) when (ex is InvalidDataException or NotSupportedException or EndOfStreamException)
+            {
+                Registro.Error($"{nombre}: {ex.Message}");
+                try { File.Delete(zip); } catch { /* se ignora: no se da por bueno sin comprobarlo */ }
+                if (soloGuardado || repetido || !deAntes || File.Exists(zip)) return (false, null);
+                repetido = true;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // Fallo de este PC (disco, permisos, antivirus). El ZIP recién bajado se guarda para otra vez; si ya era de antes
+                // se borra, por si es él la causa y se quedaría atascado.
+                Registro.Error($"{nombre}: {ex.Message}");
+                if (deAntes) try { File.Delete(zip); } catch { /* se ignora */ }
+                return (false, $"no se pudo extraer ({ex.Message}).");
+            }
+        }
+    }
+
+    /// <summary>Baja un archivo de la release, hasta <see cref="Intentos"/> veces si falla la red (un 404 no se reintenta).</summary>
+    private async Task<ResultadoDescarga> DescargarAsync(string version, string nombre, string destino, bool continuar, CancellationToken ct)
+    {
+        var url = Versiones.UrlAsset(_repo, version, nombre);
+        _ui.Estado($"Descargando SC-Radio {version}...");
+        for (var intento = 1; ; intento++)
+        {
+            _ui.Progreso(0, "Conectando...");
+            var progreso = new Progress<(long Hecho, long? Total, double Velocidad)>(p =>
+                _ui.Progreso(p.Total is > 0 ? (double)p.Hecho / p.Total.Value : null, Formato.Progreso(p.Hecho, p.Total, p.Velocidad)));
+            var descarga = await Red.DescargarAsync(_http, url, destino, progreso, ct, continuar);
+            // Al cancelar, la red puede fallar con otra excepción: no es un fallo que reintentar.
+            ct.ThrowIfCancellationRequested();
+            if (descarga.Exito || descarga.NoExiste || intento == Intentos) return descarga;
+            Registro.Aviso($"{nombre}, intento {intento} de {Intentos} fallido: se reintenta");
+            await _esperar(Espera, ct);
+        }
+    }
+
+    /// <summary>El ZIP completo de siempre.</summary>
+    private async Task<string?> InstalarCompletoAsync(string version, CancellationToken ct)
+    {
         var zip = Path.Combine(_instalacion.CarpetaTemp, Versiones.NombreZip(version));
 
         // ZIP que ya está y parece bueno: se reutiliza; si es pequeño, se borra y se baja otra vez.
@@ -296,11 +462,7 @@ public sealed class Flujo
 
         if (!reutilizar)
         {
-            _ui.Estado($"Descargando SC-Radio {version}...");
-            _ui.Progreso(0, "Conectando...");
-            var progreso = new Progress<(long Hecho, long? Total, double Velocidad)>(p =>
-                _ui.Progreso(p.Total is > 0 ? (double)p.Hecho / p.Total.Value : null, Formato.Progreso(p.Hecho, p.Total, p.Velocidad)));
-            var descarga = await Red.DescargarAsync(url, zip, progreso, ct);
+            var descarga = await DescargarAsync(version, Versiones.NombreZip(version), zip, continuar: false, ct);
             if (!descarga.Exito)
                 return $"no se pudo descargar ({descarga.Error}).";
 
@@ -314,12 +476,18 @@ public sealed class Flujo
             Registro.Info($"Descarga completada correctamente ({tam / 1048576d:0.0} MB)");
         }
 
+        return await CerrarEInstalarAsync(version, () => _instalacion.Extraer(zip), ct);
+    }
+
+    /// <summary>Cierra SRS, pone los archivos (<paramref name="instalar"/>), desbloquea y borra los ZIP. No se puede cerrar la ventana a medias.</summary>
+    private async Task<string?> CerrarEInstalarAsync(string version, Action instalar, CancellationToken ct)
+    {
         _ui.Progreso(null, null);
         _ui.BloquearCierre(true);
         try
         {
             _ui.Estado("Cerrando SRS si estaba abierto...");
-            if (!await Instalacion.CerrarProcesosAsync(ct))
+            if (!await _cerrarSrs(ct))
             {
                 Registro.Error("Extracción cancelada: SRS-Server.exe o SR-ClientRadio.exe siguen abiertos");
                 return "hay que cerrar a mano SRS-Server.exe o SR-ClientRadio.exe y reintentarlo.";
@@ -328,7 +496,7 @@ public sealed class Flujo
             _ui.Estado($"Instalando SC-Radio {version}...");
             try
             {
-                await Task.Run(() => _instalacion.Extraer(zip), CancellationToken.None);
+                await Task.Run(instalar, CancellationToken.None);
             }
             catch (Exception ex)
             {
