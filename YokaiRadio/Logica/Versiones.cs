@@ -63,16 +63,20 @@ public static class Versiones
 /// <summary>Los ZIP de una release, de menor a mayor: solo el exe, toda la carpeta Client y el paquete completo de siempre.</summary>
 public enum Paquete { Exe, Cliente, Completo }
 
-/// <summary>Un archivo de SC-Radio-Files-&lt;tag&gt;.json: ruta "Client/..." con '/', tamaño y SHA-256 en hexadecimal.</summary>
+/// <summary>Un archivo de SC-Radio-Files-&lt;tag&gt;.json: ruta "LICENSE" o "Client/..." con '/', tamaño y SHA-256 en hexadecimal.</summary>
 public sealed record ArchivoPaquete(string Ruta, long Tamano, string Sha256)
 {
     public bool EsExe => string.Equals(Ruta, Paquetes.RutaExe, StringComparison.OrdinalIgnoreCase);
+    /// <summary>Va en el ZIP del exe y en el de Client.</summary>
+    public bool EnZipDelExe => EsExe || Ruta == Paquetes.RutaLicencia;
 }
 
 /// <summary>Descargas ligeras (funciones puras): nombres de los archivos de la release, lista de archivos y qué ZIP bajar.</summary>
 public static class Paquetes
 {
     public const string RutaExe = "Client/SR-ClientRadio.exe";
+    /// <summary>La licencia (GPL) es lo único que va fuera de Client, en la raíz (donde ya la dejan las instalaciones de antes).</summary>
+    public const string RutaLicencia = "LICENSE";
 
     public static string Nombre(Paquete paquete, string version) => paquete switch
     {
@@ -84,11 +88,12 @@ public static class Paquetes
     public static string NombreLista(string version) => $"SC-Radio-Files-{version}.json";
 
     /// <summary>
-    /// Ruta relativa que no puede salir de la carpeta de instalación: empieza por "Client/", separada con '/', sin "..", ".",
-    /// tramos vacíos, unidades ni caracteres que Windows no admite (o que recorta: punto o espacio finales).
+    /// Ruta relativa que no puede salir de la carpeta de instalación: "LICENSE" o algo que empieza por "Client/", separada con '/',
+    /// sin "..", ".", tramos vacíos, unidades ni caracteres que Windows no admite (o que recorta: punto o espacio finales).
     /// </summary>
     public static bool RutaValida(string? ruta)
     {
+        if (ruta == RutaLicencia) return true;
         if (ruta is null || !ruta.StartsWith("Client/", StringComparison.Ordinal)) return false;
         var prohibidos = Path.GetInvalidFileNameChars(); // incluye '\\', ':' y los de control
         return ruta.Split('/').All(t => t.Length > 0 && !t.EndsWith('.') && !t.EndsWith(' ') && t.IndexOfAny(prohibidos) < 0);

@@ -81,6 +81,7 @@ public class DescargasLigerasTests : IDisposable
     private const string Exe = "Client/SR-ClientRadio.exe";
     private const string Dll = "Client/opus.dll";
     private const string Wav = "Client/AudioEffects/Ambient/A10.wav";
+    private const string Licencia = "LICENSE";
     private const string Json = "SC-Radio-Files-" + Version + ".json";
     private const string ZipExe = "SC-Radio-Exe-" + Version + ".zip";
     private const string ZipCliente = "SC-Radio-Client-" + Version + ".zip";
@@ -100,9 +101,11 @@ public class DescargasLigerasTests : IDisposable
     private readonly List<TimeSpan> _esperas = new();
     private Action? _alEsperar;
 
-    /// <summary>La release nueva. El wav y la dll no cambian respecto a <see cref="Vieja"/> salvo que el test lo diga.</summary>
-    private readonly Dictionary<string, string> _nueva = new() { [Exe] = "exe nuevo", [Dll] = "dll", [Wav] = "sonido" };
-    private static Dictionary<string, string> Vieja() => new() { [Exe] = "exe viejo", [Dll] = "dll", [Wav] = "sonido" };
+    /// <summary>La release nueva. Solo el exe cambia respecto a <see cref="Vieja"/> salvo que el test diga otra cosa.</summary>
+    private readonly Dictionary<string, string> _nueva = new() { [Exe] = "exe nuevo", [Dll] = "dll", [Wav] = "sonido", [Licencia] = "GPL" };
+    private static Dictionary<string, string> Vieja() => new() { [Exe] = "exe viejo", [Dll] = "dll", [Wav] = "sonido", [Licencia] = "GPL" };
+    /// <summary>El contenido del ZIP del exe: exe y licencia.</summary>
+    private static Dictionary<string, string> DelExe(string exe = "exe nuevo", string licencia = "GPL") => new() { [Exe] = exe, [Licencia] = licencia };
 
     public DescargasLigerasTests() => Directory.CreateDirectory(_raiz);
 
@@ -155,7 +158,7 @@ public class DescargasLigerasTests : IDisposable
     private void Publicar()
     {
         _github.Archivos[Json] = Lista(Version, _nueva);
-        _github.Archivos[ZipExe] = Zip(_nueva.Where(a => a.Key == Exe));
+        _github.Archivos[ZipExe] = Zip(_nueva.Where(a => a.Key is Exe or Licencia));
         _github.Archivos[ZipCliente] = Zip(_nueva);
     }
 
@@ -226,6 +229,8 @@ public class DescargasLigerasTests : IDisposable
     [InlineData(Dll, "otra dll")]   // mismo tamaño o no, otro contenido
     [InlineData(Wav, "SONIDO")]     // mismo tamaño: solo lo ve el SHA-256
     [InlineData(Dll, null)]         // falta
+    [InlineData(Licencia, "BSD")]
+    [InlineData(Licencia, null)]
     public async Task Cambia_otro_archivo_baja_el_zip_de_Client(string ruta, string? local)
     {
         var instalado = Vieja();
@@ -269,6 +274,7 @@ public class DescargasLigerasTests : IDisposable
     [InlineData("de otra version")]
     [InlineData("sin el exe")]
     [InlineData("ruta con ..")]
+    [InlineData("otra ruta en la raiz")]
     public async Task Lista_que_no_sirve_va_al_zip_completo_sin_tocar_nada(string caso)
     {
         Instalado(Vieja());
@@ -283,6 +289,9 @@ public class DescargasLigerasTests : IDisposable
             case "sin el exe": _github.Archivos[Json] = Lista(Version, _nueva.Where(a => a.Key != Exe)); break;
             case "ruta con ..":
                 _github.Archivos[Json] = Lista(Version, _nueva.Append(new("Client/../../fuera.txt", "x")));
+                break;
+            case "otra ruta en la raiz":
+                _github.Archivos[Json] = Lista(Version, _nueva.Append(new("Readme.txt", "x")));
                 break;
         }
         Assert.True(FalloCompleto(await Instalar()));
@@ -299,14 +308,18 @@ public class DescargasLigerasTests : IDisposable
     [InlineData("no es un zip")]
     [InlineData("no esta")]
     [InlineData("no trae el archivo")]
+    [InlineData("licencia mala")]
+    [InlineData("sin licencia")]
     public async Task Zip_del_exe_que_no_vale_pasa_al_de_Client(string caso)
     {
         Instalado(Vieja());
         Publicar();
         switch (caso)
         {
-            case "hash malo": _github.Archivos[ZipExe] = Zip(new Dictionary<string, string> { [Exe] = "exe MALO!" }); break;
-            case "tamaño distinto": _github.Archivos[ZipExe] = Zip(new Dictionary<string, string> { [Exe] = "corto" }); break;
+            case "hash malo": _github.Archivos[ZipExe] = Zip(DelExe(exe: "exe MALO!")); break;
+            case "tamaño distinto": _github.Archivos[ZipExe] = Zip(DelExe(exe: "corto")); break;
+            case "licencia mala": _github.Archivos[ZipExe] = Zip(DelExe(licencia: "BSD")); break;
+            case "sin licencia": _github.Archivos[ZipExe] = Zip(DelExe().Where(a => a.Key == Exe)); break;
             case "no es un zip": _github.Archivos[ZipExe] = "<html>error</html>"u8.ToArray(); break;
             case "no esta": _github.Archivos.Remove(ZipExe); break;
             case "no trae el archivo": _github.Archivos[ZipExe] = Zip(new Dictionary<string, string> { [Dll] = "dll" }); break;
@@ -324,8 +337,8 @@ public class DescargasLigerasTests : IDisposable
     {
         Instalado(Vieja());
         Publicar();
-        var malos = new Dictionary<string, string> { [Exe] = "exe MALO!", [Dll] = "dll", [Wav] = "sonido" };
-        _github.Archivos[ZipExe] = Zip(malos.Where(a => a.Key == Exe));
+        var malos = new Dictionary<string, string>(_nueva) { [Exe] = "exe MALO!" };
+        _github.Archivos[ZipExe] = Zip(DelExe(exe: "exe MALO!"));
         _github.Archivos[ZipCliente] = Zip(malos);
         Assert.True(FalloCompleto(await Instalar()));
         Assert.Equal(new[] { Json, ZipExe, ZipCliente, ZipCompleto }, _github.Pedidos);
@@ -387,6 +400,17 @@ public class DescargasLigerasTests : IDisposable
         Assert.DoesNotContain(ZipCliente, _github.Pedidos);       // el ZIP que quedó en temp vale
         Es(_nueva);
         SinRestos();
+    }
+
+    [Fact]
+    public async Task El_zip_del_exe_trae_tambien_la_licencia_y_el_exe_se_copia_el_ultimo()
+    {
+        Instalado(Vieja());
+        Publicar();
+        using (new FileStream(En(Licencia), FileMode.Open, FileAccess.Read, FileShare.Read)) // no se puede sustituir
+            Assert.StartsWith("no se pudo extraer", await Instalar());
+        Assert.Equal(new[] { Json, ZipExe }, _github.Pedidos);
+        Assert.Equal("exe viejo", File.ReadAllText(En(Exe)));
     }
 
     [Fact]
@@ -613,7 +637,7 @@ public class DescargasLigerasTests : IDisposable
     {
         Instalado(Vieja());
         Publicar();
-        _github.Archivos[ZipExe] = Zip(new Dictionary<string, string> { [Exe] = "exe MALO!" });
+        _github.Archivos[ZipExe] = Zip(DelExe(exe: "exe MALO!"));
         Cortes(ZipExe, 10);
         Assert.Null(await Instalar());
         Assert.Equal(new[] { Json, ZipExe, ZipExe, ZipExe, ZipCliente }, _github.Pedidos);
@@ -649,6 +673,14 @@ public class DescargasLigerasTests : IDisposable
     [Theory]
     [InlineData(Exe, true)]
     [InlineData(Wav, true)]
+    [InlineData(Licencia, true)]
+    [InlineData("Client/LICENSE", true)]
+    [InlineData("license", false)]
+    [InlineData("LICENSE.txt", false)]
+    [InlineData("LICENSE/x", false)]
+    [InlineData("./LICENSE", false)]
+    [InlineData("Readme.txt", false)]
+    [InlineData("Scripts/x.lua", false)]
     [InlineData("Client/..", false)]
     [InlineData("Client/../x.dll", false)]
     [InlineData("Client/a/../../x.dll", false)]

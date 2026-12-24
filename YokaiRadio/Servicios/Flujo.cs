@@ -317,7 +317,7 @@ public sealed class Flujo
                 Registro.Info($"Paquete: {Paquetes.Nombre(paquete, version)}");
                 if (paquete == Paquete.Completo) break;
 
-                IReadOnlyList<ArchivoPaquete> archivos = paquete == Paquete.Exe ? lista!.Where(a => a.EsExe).ToList() : lista!;
+                IReadOnlyList<ArchivoPaquete> archivos = paquete == Paquete.Exe ? lista!.Where(a => a.EnZipDelExe).ToList() : lista!;
                 var (listo, error) = await PrepararAsync(version, paquete, archivos, ct);
                 if (error is not null) return error;
                 if (listo) return await CerrarEInstalarAsync(version, () => _instalacion.Copiar(archivos), ct);
