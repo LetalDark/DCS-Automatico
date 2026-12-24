@@ -19,6 +19,8 @@ public static class VisualC
     /// más nuevo, subirlo aquí.
     /// </summary>
     public static readonly Version Minima = new(14, 41);
+    /// <summary>En Client\: el último mínimo ya ofrecido a un PC con todas las DLL pero anteriores.</summary>
+    public const string Recuerdo = "visual-cpp-ofrecido.txt";
 
     public static readonly IReadOnlyList<string> Dlls = new[] { "vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll" };
 

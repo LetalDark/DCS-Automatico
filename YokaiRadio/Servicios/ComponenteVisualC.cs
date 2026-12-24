@@ -14,8 +14,10 @@ public sealed record EquipoVisualC(
     Func<string, CancellationToken, Task<int?>> Ejecutar);
 
 /// <summary>
-/// Antes de abrir la radio: si falta el runtime de Visual C++ x64, se baja de Microsoft y se instala. Nunca deja sin radio: si se
-/// rechaza o falla, se avisa y se sigue (se vuelve a intentar en el siguiente arranque).
+/// Antes de abrir la radio: el runtime de Visual C++ x64 se baja de Microsoft y se instala si hace falta. Nunca deja sin radio.
+/// Falta alguna DLL: se ofrece en cada arranque y, si se rechaza o falla, se avisa y se sigue.
+/// Están todas pero anteriores a <see cref="VisualC.Minima"/> (la radio quizá funcione): se ofrece una sola vez por cada mínimo y,
+/// si no se instala, se abre la radio sin decir nada.
 /// </summary>
 public sealed class ComponenteVisualC
 {
@@ -37,9 +39,11 @@ public sealed class ComponenteVisualC
         _equipo = equipo;
     }
 
-    public async Task AsegurarAsync(string carpetaTemp, CancellationToken ct)
+    /// <param name="recuerdo">Archivo con el último mínimo ya ofrecido a un PC que solo tiene un runtime anterior.</param>
+    public async Task AsegurarAsync(string carpetaTemp, string recuerdo, CancellationToken ct)
     {
         string? aviso;
+        var soloAnterior = false;
         try
         {
             var faltan = VisualC.Faltan(_equipo.VersionDll);
@@ -49,6 +53,13 @@ public sealed class ComponenteVisualC
                 return;
             }
             Registro.Info($"Visual C++: falta o es anterior a {VisualC.Minima}: {string.Join(", ", faltan)}");
+            // El recuerdo solo cuenta si están todas: una que falta se ofrece siempre.
+            soloAnterior = faltan.All(dll => _equipo.VersionDll(dll) is not null);
+            if (soloAnterior && YaOfrecido(recuerdo))
+            {
+                Registro.Info($"Visual C++: la {VisualC.Minima} ya se ofreció; no se vuelve a ofrecer");
+                return;
+            }
             _ui.MarcarPaso(Paso.Radio, EstadoPaso.Activo);
             aviso = await InstalarAsync(carpetaTemp, ct);
         }
@@ -59,8 +70,34 @@ public sealed class ComponenteVisualC
         }
         ct.ThrowIfCancellationRequested();
         _ui.Progreso(0, null);
+        if (soloAnterior)
+        {
+            // Sea cual sea el resultado, ya se ha ofrecido (tras un reinicio pendiente la DLL sigue siendo la anterior).
+            // Cerrar la ventana a medias no cuenta: se sale antes de llegar aquí.
+            Recordar(recuerdo);
+            if (aviso != Reinicia) return;
+        }
         if (aviso is null) return;
         await _ui.ElegirAsync(aviso, true, "Continuar");
+    }
+
+    private static bool YaOfrecido(string recuerdo)
+    {
+        try { return File.Exists(recuerdo) && File.ReadAllText(recuerdo).Trim() == VisualC.Minima.ToString(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Registro.Aviso($"No se pudo leer {recuerdo}: {ex.Message}");
+            return false;
+        }
+    }
+
+    private static void Recordar(string recuerdo)
+    {
+        try { File.WriteAllText(recuerdo, VisualC.Minima.ToString()); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Registro.Aviso($"No se pudo guardar {recuerdo}: {ex.Message}");
+        }
     }
 
     private static string Fallo(string motivo) => $"No se pudo instalar Visual C++ ({motivo}). {PuedeFallar}";

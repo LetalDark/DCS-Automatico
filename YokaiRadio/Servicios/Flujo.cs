@@ -218,8 +218,9 @@ public sealed class Flujo
         else if (archivos.SinDatos)
             Registro.Info("Radios y frecuencias: sin datos de GitHub esta vez, se dejan como están.");
 
-        // La radio necesita Visual C++. Si no se puede instalar, se avisa y se sigue igual.
-        if (_visualC is not null) await _visualC.AsegurarAsync(_instalacion.CarpetaTemp, ct);
+        // La radio necesita Visual C++. Si no se puede instalar, se sigue igual (con aviso si falta del todo).
+        if (_visualC is not null)
+            await _visualC.AsegurarAsync(_instalacion.CarpetaTemp, Path.Combine(_instalacion.Cliente, VisualC.Recuerdo), ct);
 
         // Abrir SC-Radio y conectar (1c). Si todo va bien la ventana se oculta y el proceso sale en silencio al terminar.
         var conexion = await new Conector(_ui, _opciones).EjecutarAsync(final.Ruta!, final.Version, ct);

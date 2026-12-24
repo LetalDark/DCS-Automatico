@@ -26,12 +26,18 @@ public sealed class VisualCTests : IDisposable
     private bool _sePudoCambiar;
 
     private string Descargado => Path.Combine(_temp, VisualC.Instalador);
+    private string Recuerdo => Path.Combine(_temp + "-cliente", VisualC.Recuerdo);
 
-    public VisualCTests() => _red.Archivos["vc_redist.x64.exe"] = _instalador;
+    public VisualCTests()
+    {
+        _red.Archivos["vc_redist.x64.exe"] = _instalador;
+        Directory.CreateDirectory(_temp + "-cliente");
+    }
 
     public void Dispose()
     {
         if (Directory.Exists(_temp)) Directory.Delete(_temp, true);
+        Directory.Delete(_temp + "-cliente", true);
     }
 
     private Task Asegurar(CancellationToken ct = default) => new ComponenteVisualC(_ui, new HttpClient(_red),
@@ -48,7 +54,7 @@ public sealed class VisualCTests : IDisposable
                 if (_alEjecutar is not null) await _alEjecutar();
                 _instalado = true;
                 return _codigo;
-            })).AsegurarAsync(_temp, ct);
+            })).AsegurarAsync(_temp, Recuerdo, ct);
 
     private string Aviso()
     {
@@ -140,6 +146,103 @@ public sealed class VisualCTests : IDisposable
         Assert.Empty(_ejecutados);
         Assert.Equal("No se pudo instalar Visual C++ (no se pudo descargar). La radio puede no funcionar.", Aviso());
         NoQuedaNada();
+    }
+
+    // === Anterior al mínimo, con todas las DLL: una sola vez y sin avisos ===
+
+    public enum NoInstala { Rechaza, AhoraNo, SinRed, FirmaMala, Error, Tarda, Excepcion }
+
+    [Theory]
+    [InlineData(NoInstala.Rechaza)]
+    [InlineData(NoInstala.AhoraNo)]
+    [InlineData(NoInstala.SinRed)]
+    [InlineData(NoInstala.FirmaMala)]
+    [InlineData(NoInstala.Error)]
+    [InlineData(NoInstala.Tarda)]
+    [InlineData(NoInstala.Excepcion)]
+    public async Task Anterior_se_ofrece_una_vez_y_no_avisa(NoInstala como)
+    {
+        _antes = new(14, 29);
+        _despues = new(14, 29);
+        switch (como)
+        {
+            case NoInstala.Rechaza: _codigo = null; break;
+            case NoInstala.AhoraNo: _red.AlPedir = _ => _ui.Pulsar(); break;
+            case NoInstala.SinRed: _red.Estados["vc_redist.x64.exe"] = HttpStatusCode.ServiceUnavailable; break;
+            case NoInstala.FirmaMala: _firmaBuena = false; break;
+            case NoInstala.Error: _codigo = 1603; break;
+            case NoInstala.Tarda: _alEjecutar = () => throw new OperationCanceledException(); break;
+            case NoInstala.Excepcion: _alEjecutar = () => throw new InvalidOperationException("fallo"); break;
+        }
+        await Asegurar();
+        Assert.NotEmpty(_red.Urls);
+        Assert.Empty(_ui.Avisos);
+        Assert.Equal(VisualC.Minima.ToString(), File.ReadAllText(Recuerdo));
+        NoQuedaNada();
+
+        _red.Urls.Clear();
+        _ejecutados.Clear();
+        _ui.Ofrecidos.Clear();
+        _ui.Estados.Clear();
+        _instalado = false;
+        await Asegurar();
+        Assert.Empty(_red.Urls);
+        Assert.Empty(_ejecutados);
+        Assert.Empty(_ui.Ofrecidos);
+        Assert.Empty(_ui.Estados);
+        Assert.Empty(_ui.Avisos);
+    }
+
+    [Fact]
+    public async Task El_recuerdo_no_tapa_que_despues_falte()
+    {
+        _antes = new(14, 29);
+        _codigo = null;
+        _despues = new(14, 29);
+        await Asegurar();
+        Assert.True(File.Exists(Recuerdo));
+
+        _red.Urls.Clear();
+        _instalado = false;
+        _antes = null; // ahora no está
+        _despues = null;
+        await Asegurar();
+        Assert.Equal(new[] { VisualC.Url }, _red.Urls);
+        Assert.Equal(ComponenteVisualC.SinInstalar, Aviso());
+    }
+
+    [Fact]
+    public async Task Falta_se_ofrece_en_cada_arranque()
+    {
+        _antes = null;
+        _despues = null;
+        _codigo = null;
+        await Asegurar();
+        _instalado = false;
+        await Asegurar();
+        Assert.Equal(2, _ejecutados.Count);
+        Assert.Equal(2, _ui.Avisos.Count);
+        Assert.False(File.Exists(Recuerdo));
+    }
+
+    [Fact]
+    public async Task Con_otro_minimo_se_vuelve_a_ofrecer()
+    {
+        File.WriteAllText(Recuerdo, "14.30"); // lo que dejó un launcher que pedía menos
+        _antes = new(14, 29);
+        await Asegurar();
+        Assert.Single(_ejecutados);
+        Assert.Equal(VisualC.Minima.ToString(), File.ReadAllText(Recuerdo));
+    }
+
+    [Fact]
+    public async Task Cerrar_la_ventana_no_cuenta_como_ofrecido()
+    {
+        _antes = new(14, 29);
+        using var cts = new CancellationTokenSource();
+        _red.AlPedir = _ => cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Asegurar(cts.Token));
+        Assert.False(File.Exists(Recuerdo));
     }
 
     [Theory]
