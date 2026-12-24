@@ -12,12 +12,14 @@ public static class EquipoVisualCReal
 {
     public static EquipoVisualC Crear() => new(VersionDll, EsDeMicrosoft, EjecutarAsync);
 
-    internal static Version? VersionDll(string dll)
+    internal static Version? VersionDll(string dll) => VersionDeArchivo(Path.Combine(Environment.SystemDirectory, dll));
+
+    /// <summary>Null si no está o no tiene versión: una DLL vacía o dañada (0.0) cuenta como que falta.</summary>
+    internal static Version? VersionDeArchivo(string ruta)
     {
-        var ruta = Path.Combine(Environment.SystemDirectory, dll);
         if (!File.Exists(ruta)) return null;
         var v = FileVersionInfo.GetVersionInfo(ruta);
-        return new Version(v.FileMajorPart, v.FileMinorPart, v.FileBuildPart);
+        return v is { FileMajorPart: 0, FileMinorPart: 0 } ? null : new Version(v.FileMajorPart, v.FileMinorPart, v.FileBuildPart);
     }
 
     /// <summary>Firma incrustada que Windows da por buena (contenido intacto y cadena de confianza) y firmada por Microsoft.</summary>
@@ -27,9 +29,9 @@ public static class EquipoVisualCReal
         return firmante is not null && VisualC.EsSujetoDeMicrosoft(firmante.SubjectName);
     }
 
-    private static async Task<int?> EjecutarAsync(string ruta, CancellationToken ct)
+    private static async Task<int?> EjecutarAsync(string ruta, string argumentos, CancellationToken ct)
     {
-        var psi = new ProcessStartInfo(ruta, VisualC.Argumentos) { UseShellExecute = true, Verb = "runas" };
+        var psi = new ProcessStartInfo(ruta, argumentos) { UseShellExecute = true, Verb = "runas" };
         Process? proceso;
         try
         {

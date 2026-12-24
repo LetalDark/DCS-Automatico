@@ -22,6 +22,11 @@ public sealed class VisualCTests : IDisposable
     private int? _codigo = 0;
     private Func<Task>? _alEjecutar;
     private readonly List<string> _ejecutados = new();
+    private readonly List<string> _argumentos = new();
+    /// <summary>Lo que hace la segunda ejecución (reparar), si la hay: su código y si repone las DLL.</summary>
+    private int? _codigoReparar = 0;
+    private bool _repararRepone;
+    private Func<bool>? _alComprobarFirma;
     private byte[]? _loEjecutado;
     private bool _sePudoCambiar;
 
@@ -44,10 +49,16 @@ public sealed class VisualCTests : IDisposable
         (_, token) => { token.ThrowIfCancellationRequested(); return Task.CompletedTask; },
         new EquipoVisualC(
             _ => _instalado ? _despues : _antes,
-            _ => _firmaBuena,
-            async (ruta, _) =>
+            _ => _alComprobarFirma?.Invoke() ?? _firmaBuena,
+            async (ruta, argumentos, _) =>
             {
                 _ejecutados.Add(ruta);
+                _argumentos.Add(argumentos);
+                if (argumentos == VisualC.Reparar)
+                {
+                    if (_repararRepone) _despues = new Version(14, 52);
+                    return _codigoReparar;
+                }
                 _loEjecutado = File.ReadAllBytes(ruta);
                 try { File.WriteAllBytes(ruta, new byte[] { 0 }); _sePudoCambiar = true; }
                 catch (IOException) { }
@@ -246,6 +257,20 @@ public sealed class VisualCTests : IDisposable
     }
 
     [Theory]
+    [InlineData(3010, null)]
+    [InlineData(1641, null)]
+    [InlineData(3010, "14.29")]
+    public async Task Reinicio_pendiente_con_las_dll_ya_puestas_no_avisa(int codigo, string? antes)
+    {
+        _antes = antes is null ? null : Version.Parse(antes);
+        _codigo = codigo; // _despues ya es la nueva: solo quedan copias viejas por borrar
+        await Asegurar();
+        Assert.Empty(_ui.Avisos);
+        Assert.Equal(new[] { VisualC.Argumentos }, _argumentos);
+        NoQuedaNada();
+    }
+
+    [Theory]
     [InlineData(3010)]
     [InlineData(1641)]
     public async Task Pide_reinicio(int codigo)
@@ -267,17 +292,65 @@ public sealed class VisualCTests : IDisposable
         Assert.Empty(_ui.Avisos);
     }
 
-    [Theory]
-    [InlineData(1638)]
-    [InlineData(0)]
-    [InlineData(1603)]
-    public async Task Si_sigue_faltando_o_da_error_avisa(int codigo)
+    [Fact]
+    public async Task Error_del_instalador_avisa_sin_reparar()
     {
         _antes = null;
         _despues = null;
-        _codigo = codigo;
+        _codigo = 1603;
         await Asegurar();
-        Assert.Equal($"No se pudo instalar Visual C++ (error {codigo}). La radio puede no funcionar.", Aviso());
+        Assert.Equal("No se pudo instalar Visual C++ (error 1603). La radio puede no funcionar.", Aviso());
+        Assert.Equal(new[] { VisualC.Argumentos }, _argumentos);
+    }
+
+    // === DLL borrada o dañada con Visual C++ registrado ===
+
+    [Fact]
+    public async Task Instala_con_0_y_sigue_faltando_repara_una_vez()
+    {
+        _antes = null;
+        _despues = null;
+        _repararRepone = true;
+        await Asegurar();
+        Assert.Equal(new[] { VisualC.Argumentos, VisualC.Reparar }, _argumentos);
+        Assert.Equal("/repair /quiet /norestart", _argumentos[1]);
+        Assert.Empty(_ui.Avisos);
+        NoQuedaNada();
+    }
+
+    [Theory]
+    [InlineData(0)]       // tampoco repara
+    [InlineData(null)]    // no al segundo permiso
+    [InlineData(1638)]
+    public async Task Si_reparar_no_lo_arregla_dice_sin_instalar(int? codigo)
+    {
+        _antes = null;
+        _despues = null;
+        _codigoReparar = codigo;
+        await Asegurar();
+        Assert.Equal(2, _argumentos.Count);
+        Assert.Equal(ComponenteVisualC.SinInstalar, Aviso());
+    }
+
+    [Fact]
+    public async Task Mas_nuevo_registrado_y_falta_no_repara()
+    {
+        _antes = null;
+        _despues = null;
+        _codigo = 1638;
+        await Asegurar();
+        Assert.Equal(new[] { VisualC.Argumentos }, _argumentos);
+        Assert.Equal(ComponenteVisualC.SinInstalar, Aviso());
+    }
+
+    [Fact]
+    public async Task Solo_anterior_no_repara()
+    {
+        _antes = new(14, 29);
+        _despues = new(14, 29);
+        await Asegurar();
+        Assert.Equal(new[] { VisualC.Argumentos }, _argumentos);
+        Assert.Empty(_ui.Avisos);
     }
 
     [Fact]
@@ -290,12 +363,36 @@ public sealed class VisualCTests : IDisposable
     }
 
     [Fact]
-    public async Task Error_inesperado_avisa_y_sigue()
+    public async Task Error_inesperado_avisa_sin_ensenar_el_mensaje_de_Windows()
     {
         _antes = null;
-        _alEjecutar = () => throw new InvalidOperationException("no se pudo abrir el instalador");
+        _alEjecutar = () => throw new UnauthorizedAccessException(@"Access to the path 'C:\algo' is denied.");
         await Asegurar();
-        Assert.Equal("No se pudo instalar Visual C++ (no se pudo abrir el instalador). La radio puede no funcionar.", Aviso());
+        Assert.Equal(ComponenteVisualC.SinInstalar, Aviso());
+        NoQuedaNada();
+    }
+
+    [Fact]
+    public async Task La_firma_se_comprueba_fuera_del_hilo_que_llama()
+    {
+        _antes = null;
+        using var seguir = new ManualResetEventSlim();
+        // En el mismo hilo esto no se soltaría nunca: caducaría y daría la firma por mala.
+        _alComprobarFirma = () => seguir.Wait(TimeSpan.FromSeconds(10));
+        var paso = Asegurar();
+        seguir.Set();
+        await paso;
+        Assert.Single(_ejecutados);
+    }
+
+    [Fact]
+    public async Task Cerrar_mientras_se_comprueba_la_firma_no_pide_permiso()
+    {
+        _antes = null;
+        using var cts = new CancellationTokenSource();
+        _alComprobarFirma = () => { cts.Cancel(); return true; };
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Asegurar(cts.Token));
+        Assert.Empty(_ejecutados);
         NoQuedaNada();
     }
 
@@ -352,6 +449,17 @@ public sealed class VisualCTests : IDisposable
         bytes[bytes.Length / 2] ^= 0xFF; // el certificado sigue dentro, pero el contenido ya no es el firmado
         File.WriteAllBytes(alterado, bytes);
         Assert.False(EquipoVisualCReal.EsDeMicrosoft(alterado));
+    }
+
+    [Theory]
+    [InlineData(0)]   // vacía
+    [InlineData(5)]   // dañada, sin versión
+    public void Dll_sin_version_cuenta_como_que_falta(int bytes)
+    {
+        Directory.CreateDirectory(_temp);
+        var dll = Path.Combine(_temp, "vcruntime140.dll");
+        File.WriteAllBytes(dll, _instalador.Take(bytes).ToArray());
+        Assert.Null(EquipoVisualCReal.VersionDeArchivo(dll));
     }
 
     [Fact]

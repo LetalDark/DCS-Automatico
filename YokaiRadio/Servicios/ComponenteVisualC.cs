@@ -5,13 +5,15 @@ using YokaiRadio.Logica;
 namespace YokaiRadio.Servicios;
 
 /// <summary>Lo que <see cref="ComponenteVisualC"/> necesita del PC; las pruebas lo sustituyen entero.</summary>
-/// <param name="VersionDll">Versión de una DLL de System32, o null si no está.</param>
+/// <param name="VersionDll">Versión de una DLL de System32, o null si no está o no tiene versión (vacía o dañada).</param>
 /// <param name="EsDeMicrosoft">El archivo tiene una firma válida de Microsoft.</param>
-/// <param name="Ejecutar">Ejecuta el instalador como administrador y devuelve su código; null = permiso de Windows rechazado.</param>
+/// <param name="Ejecutar">
+/// Ejecuta el instalador (ruta, argumentos) como administrador y devuelve su código; null = permiso de Windows rechazado.
+/// </param>
 public sealed record EquipoVisualC(
     Func<string, Version?> VersionDll,
     Func<string, bool> EsDeMicrosoft,
-    Func<string, CancellationToken, Task<int?>> Ejecutar);
+    Func<string, string, CancellationToken, Task<int?>> Ejecutar);
 
 /// <summary>
 /// Antes de abrir la radio: el runtime de Visual C++ x64 se baja de Microsoft y se instala si hace falta. Nunca deja sin radio.
@@ -54,7 +56,7 @@ public sealed class ComponenteVisualC
             }
             Registro.Info($"Visual C++: falta o es anterior a {VisualC.Minima}: {string.Join(", ", faltan)}");
             // El recuerdo solo cuenta si están todas: una que falta se ofrece siempre.
-            soloAnterior = faltan.All(dll => _equipo.VersionDll(dll) is not null);
+            soloAnterior = !AlgunaAusente();
             if (soloAnterior && YaOfrecido(recuerdo))
             {
                 Registro.Info($"Visual C++: la {VisualC.Minima} ya se ofreció; no se vuelve a ofrecer");
@@ -65,14 +67,14 @@ public sealed class ComponenteVisualC
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
-            Registro.Error($"Visual C++: {ex}");
-            aviso = Fallo(ex.Message.TrimEnd('.'));
+            Registro.Error($"Visual C++: {ex}"); // el motivo (en inglés y con rutas) solo al registro
+            aviso = SinInstalar;
         }
         ct.ThrowIfCancellationRequested();
         _ui.Progreso(0, null);
         if (soloAnterior)
         {
-            // Sea cual sea el resultado, ya se ha ofrecido (tras un reinicio pendiente la DLL sigue siendo la anterior).
+            // Sea cual sea el resultado, ya se ha ofrecido (con un reinicio pendiente la DLL puede seguir siendo la anterior).
             // Cerrar la ventana a medias no cuenta: se sale antes de llegar aquí.
             Recordar(recuerdo);
             if (aviso != Reinicia) return;
@@ -102,6 +104,8 @@ public sealed class ComponenteVisualC
 
     private static string Fallo(string motivo) => $"No se pudo instalar Visual C++ ({motivo}). {PuedeFallar}";
 
+    private bool AlgunaAusente() => VisualC.Dlls.Any(dll => _equipo.VersionDll(dll) is null);
+
     /// <summary>Null = instalado, nada que contar.</summary>
     private async Task<string?> InstalarAsync(string carpetaTemp, CancellationToken ct)
     {
@@ -130,42 +134,54 @@ public sealed class ComponenteVisualC
 
             // Abierto sin permitir escritura hasta que termine: lo que se ejecuta como administrador es lo comprobado.
             using var candado = new FileStream(ruta, FileMode.Open, FileAccess.Read, FileShare.Read);
-            if (!_equipo.EsDeMicrosoft(ruta))
+            // Lee el instalador entero: fuera del hilo de la ventana.
+            var deMicrosoft = await Task.Run(() => _equipo.EsDeMicrosoft(ruta), CancellationToken.None);
+            ct.ThrowIfCancellationRequested(); // si se cerró la ventana entretanto, no se pide permiso
+            if (!deMicrosoft)
             {
                 Registro.Error("Visual C++: la descarga no tiene la firma de Microsoft; no se ejecuta");
                 return Fallo("la descarga no es válida");
             }
 
-            _ui.Progreso(null, null);
-            _ui.Estado("Instalando Visual C++. Acepta el permiso de Windows.");
-            int? codigo;
-            using (var tope = CancellationTokenSource.CreateLinkedTokenSource(ct))
-            {
-                tope.CancelAfter(TopeInstalador);
-                try
-                {
-                    codigo = await _equipo.Ejecutar(ruta, tope.Token);
-                }
-                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-                {
-                    Registro.Error("Visual C++: el instalador no termina; se sigue sin esperar");
-                    return Fallo("está tardando demasiado");
-                }
-            }
+            var (codigo, tarda) = await EjecutarInstaladorAsync(ruta, VisualC.Argumentos, ct);
+            // Acaba bien y sigue sin estar: borrada o dañada con Visual C++ registrado. Una vez, reparando (pide permiso otra vez).
+            if (!tarda && codigo == 0 && AlgunaAusente())
+                (codigo, tarda) = await EjecutarInstaladorAsync(ruta, VisualC.Reparar, ct);
 
-            Registro.Info($"Visual C++: instalador, {(codigo is null ? "permiso rechazado" : $"código {codigo}")}");
+            if (tarda) return Fallo("está tardando demasiado");
             if (codigo is null || VisualC.Cancelado(codigo.Value)) return SinInstalar;
-            if (VisualC.PideReinicio(codigo.Value)) return Reinicia;
-            if (!VisualC.Termino(codigo.Value)) return Fallo($"error {codigo}");
+            var reinicio = VisualC.PideReinicio(codigo.Value);
+            if (!reinicio && !VisualC.Termino(codigo.Value)) return Fallo($"error {codigo}");
+            // Con un reinicio pendiente las DLL pueden estar ya puestas (solo quedan copias por borrar): se mira.
             var faltan = VisualC.Faltan(_equipo.VersionDll);
             if (faltan.Count == 0) return null;
             Registro.Error($"Visual C++: tras instalar sigue faltando {string.Join(", ", faltan)}");
-            return Fallo($"error {codigo}");
+            return reinicio ? Reinicia : SinInstalar;
         }
         finally
         {
             try { File.Delete(ruta); }
             catch (Exception ex) { Registro.Aviso($"No se pudo borrar {ruta}: {ex.Message}"); }
+        }
+    }
+
+    /// <summary>Codigo null = permiso rechazado. Tarda = no ha terminado en <see cref="TopeInstalador"/> y ya no se espera.</summary>
+    private async Task<(int? Codigo, bool Tarda)> EjecutarInstaladorAsync(string ruta, string argumentos, CancellationToken ct)
+    {
+        _ui.Progreso(null, null);
+        _ui.Estado("Instalando Visual C++. Acepta el permiso de Windows.");
+        using var tope = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        tope.CancelAfter(TopeInstalador);
+        try
+        {
+            var codigo = await _equipo.Ejecutar(ruta, argumentos, tope.Token);
+            Registro.Info($"Visual C++: instalador {argumentos}, {(codigo is null ? "permiso rechazado" : $"código {codigo}")}");
+            return (codigo, false);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            Registro.Error("Visual C++: el instalador no termina; se sigue sin esperar");
+            return (null, true);
         }
     }
 

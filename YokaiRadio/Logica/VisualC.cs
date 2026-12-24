@@ -13,6 +13,8 @@ public static class VisualC
     public const string Url = "https://aka.ms/vs/18/release/vc_redist.x64.exe";
     public const string Instalador = "VC_redist.x64.exe";
     public const string Argumentos = "/install /quiet /norestart";
+    /// <summary>Con Visual C++ ya registrado, instalar no repone una DLL borrada o dañada: hay que reparar.</summary>
+    public const string Reparar = "/repair /quiet /norestart";
 
     /// <summary>
     /// El runtime no puede ser más viejo que el compilador de las DLL: hoy opus.dll, 14.41. Si el fork trae DLL compiladas con uno
@@ -31,7 +33,7 @@ public static class VisualC
     /// <summary>Códigos de salida del instalador que dicen que hay que reiniciar el PC (3010 = pendiente, 1641 = iniciado).</summary>
     public static bool PideReinicio(int codigo) => codigo is 3010 or 1641;
 
-    /// <summary>0, o 1638 = ya hay uno más nuevo. En los dos casos decide volver a mirar las DLL.</summary>
+    /// <summary>0, o 1638 = ya hay uno más nuevo.</summary>
     public static bool Termino(int codigo) => codigo is 0 or 1638;
 
     /// <summary>El usuario dijo que no dentro del instalador (también como HRESULT).</summary>
