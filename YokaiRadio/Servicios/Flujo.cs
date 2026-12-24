@@ -14,6 +14,7 @@ namespace YokaiRadio.Servicios;
 /// Entrega 1d: con SC-Radio >= sc.4, nombre y contraseña solo si faltan y, con contraseña incorrecta, repregunta sin que la radio se vea.
 /// 1.0.7: instalar o actualizar baja solo lo necesario (<see cref="Paquetes"/>).
 /// 1.0.8: una versión nueva de SC-Radio se instala sola, sin preguntar y sin cerrar nada que esté en uso.
+/// 1.0.9: antes de abrir la radio se instala Visual C++ si falta (<see cref="ComponenteVisualC"/>).
 /// </summary>
 public sealed class Flujo
 {
@@ -31,19 +32,23 @@ public sealed class Flujo
     private readonly Func<TimeSpan, CancellationToken, Task> _esperar;
     private readonly Func<string, bool> _hayProceso;
     private readonly Func<CancellationToken, Task<DecisionCliente>> _resolverCliente;
+    /// <summary>Null solo en pruebas que no van de esto.</summary>
+    private readonly ComponenteVisualC? _visualC;
     /// <summary>La radio se abrió mientras se bajaba la actualización: no se ha instalado nada.</summary>
     private bool _radioAbiertaAlInstalar;
 
     public Flujo(IInterfaz ui, Opciones opciones)
-        : this(ui, opciones, Red.Http, Instalacion.CerrarProcesosAsync, Task.Delay, Instalacion.HayProceso)
+        : this(ui, opciones, Red.Http, Instalacion.CerrarProcesosAsync, Task.Delay, Instalacion.HayProceso,
+            visualC: EquipoVisualCReal.Crear())
     {
     }
 
     /// <summary>Para pruebas: GitHub falso, procesos que no sean los del PC (ni cerrarlos ni mirarlos) y sin esperas.</summary>
     internal Flujo(IInterfaz ui, Opciones opciones, HttpClient http, Func<CancellationToken, Task<bool>> cerrarSrs,
         Func<TimeSpan, CancellationToken, Task> esperar, Func<string, bool> hayProceso,
-        Func<CancellationToken, Task<DecisionCliente>>? resolverCliente = null)
+        Func<CancellationToken, Task<DecisionCliente>>? resolverCliente = null, EquipoVisualC? visualC = null)
     {
+        _visualC = visualC is null ? null : new ComponenteVisualC(ui, http, esperar, visualC);
         _ui = ui;
         _opciones = opciones;
         _repo = opciones.Repo ?? RepoPorDefecto;
@@ -212,6 +217,9 @@ public sealed class Flujo
             avisos.Add($"No se pudo descargar: {string.Join(", ", archivos.Fallidos)}.");
         else if (archivos.SinDatos)
             Registro.Info("Radios y frecuencias: sin datos de GitHub esta vez, se dejan como están.");
+
+        // La radio necesita Visual C++. Si no se puede instalar, se avisa y se sigue igual.
+        if (_visualC is not null) await _visualC.AsegurarAsync(_instalacion.CarpetaTemp, ct);
 
         // Abrir SC-Radio y conectar (1c). Si todo va bien la ventana se oculta y el proceso sale en silencio al terminar.
         var conexion = await new Conector(_ui, _opciones).EjecutarAsync(final.Ruta!, final.Version, ct);

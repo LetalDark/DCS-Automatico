@@ -43,6 +43,9 @@
     <Compile Include="..\Servicios\DiagnosticoProceso.cs" LinkBase="Servicios" />
     <!-- Descargas ligeras (1.0.7): Flujo.InstalarAsync con GitHub falso (HttpMessageHandler), raiz temporal y cierre de SRS inyectado -->
     <Compile Include="..\Servicios\Flujo.cs" LinkBase="Servicios" />
+    <!-- Visual C++ (1.0.9): PC falso en las pruebas; la deteccion y la firma reales solo leen -->
+    <Compile Include="..\Servicios\ComponenteVisualC.cs" LinkBase="Servicios" />
+    <Compile Include="..\Servicios\EquipoVisualCReal.cs" LinkBase="Servicios" />
     <Using Include="Xunit" />
     <Using Include="System.IO" />
   </ItemGroup>

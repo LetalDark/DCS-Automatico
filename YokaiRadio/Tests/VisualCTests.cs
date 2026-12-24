@@ -1,0 +1,260 @@
+using System.Net;
+using System.Net.Http;
+using System.Security.Cryptography.X509Certificates;
+using YokaiRadio.Logica;
+using YokaiRadio.Servicios;
+
+namespace YokaiRadio.Tests;
+
+/// <summary>1.0.9: Visual C++. PC y GitHub falsos: aquí no se ejecuta ningún instalador.</summary>
+public sealed class VisualCTests : IDisposable
+{
+    private readonly string _temp = Path.Combine(Path.GetTempPath(), "YokaiRadio-vc-" + Guid.NewGuid().ToString("N"));
+    private readonly InterfazFalsa _ui = new();
+    private readonly GitHubFalso _red = new();
+    private readonly byte[] _instalador = { 77, 90, 1, 2, 3 };
+
+    // El PC simulado
+    private Version? _antes = new(14, 52);
+    private Version? _despues = new(14, 52);
+    private bool _instalado;
+    private bool _firmaBuena = true;
+    private int? _codigo = 0;
+    private Func<Task>? _alEjecutar;
+    private readonly List<string> _ejecutados = new();
+    private byte[]? _loEjecutado;
+    private bool _sePudoCambiar;
+
+    private string Descargado => Path.Combine(_temp, VisualC.Instalador);
+
+    public VisualCTests() => _red.Archivos["vc_redist.x64.exe"] = _instalador;
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_temp)) Directory.Delete(_temp, true);
+    }
+
+    private Task Asegurar(CancellationToken ct = default) => new ComponenteVisualC(_ui, new HttpClient(_red),
+        (_, token) => { token.ThrowIfCancellationRequested(); return Task.CompletedTask; },
+        new EquipoVisualC(
+            _ => _instalado ? _despues : _antes,
+            _ => _firmaBuena,
+            async (ruta, _) =>
+            {
+                _ejecutados.Add(ruta);
+                _loEjecutado = File.ReadAllBytes(ruta);
+                try { File.WriteAllBytes(ruta, new byte[] { 0 }); _sePudoCambiar = true; }
+                catch (IOException) { }
+                if (_alEjecutar is not null) await _alEjecutar();
+                _instalado = true;
+                return _codigo;
+            })).AsegurarAsync(_temp, ct);
+
+    private string Aviso()
+    {
+        var aviso = Assert.Single(_ui.Avisos);
+        Assert.Equal(new[] { "Continuar" }, aviso.Botones);
+        return aviso.Texto;
+    }
+
+    private void NoQuedaNada()
+    {
+        Assert.False(File.Exists(Descargado));
+        Assert.False(File.Exists(Descargado + ".part"));
+        Assert.Null(_ui.Boton);
+    }
+
+    [Fact]
+    public async Task Presente_no_descarga_nada_ni_dice_nada()
+    {
+        await Asegurar();
+        Assert.Empty(_red.Urls);
+        Assert.Empty(_ejecutados);
+        Assert.Empty(_ui.Avisos);
+        Assert.Empty(_ui.Estados);
+        Assert.Empty(_ui.Pasos);
+        Assert.False(Directory.Exists(_temp));
+    }
+
+    [Theory]
+    [InlineData(null)]     // no está
+    [InlineData("14.29")]  // demasiado viejo
+    public async Task Falta_o_viejo_se_baja_de_Microsoft_y_se_instala(string? version)
+    {
+        _antes = version is null ? null : Version.Parse(version);
+        await Asegurar();
+        Assert.Equal(new[] { VisualC.Url }, _red.Urls);
+        Assert.Equal(new[] { Descargado }, _ejecutados);
+        Assert.Equal(_instalador, _loEjecutado);
+        Assert.False(_sePudoCambiar); // entre comprobar la firma y ejecutar no se puede cambiar
+        Assert.Empty(_ui.Avisos);
+        Assert.Equal(new[] { "Ahora no" }, _ui.Ofrecidos);
+        NoQuedaNada();
+    }
+
+    [Fact]
+    public async Task Firma_mala_no_se_ejecuta()
+    {
+        _antes = null;
+        _firmaBuena = false;
+        await Asegurar();
+        Assert.Empty(_ejecutados);
+        Assert.Equal("No se pudo instalar Visual C++ (la descarga no es válida). La radio puede no funcionar.", Aviso());
+        NoQuedaNada();
+    }
+
+    [Theory]
+    [InlineData(null)]                          // no en el permiso de Windows
+    [InlineData(1602)]
+    [InlineData(unchecked((int)0x80070642))]
+    public async Task Rechazado_avisa_y_sigue(int? codigo)
+    {
+        _antes = null;
+        _despues = null;
+        _codigo = codigo;
+        await Asegurar();
+        Assert.Equal(ComponenteVisualC.SinInstalar, Aviso());
+        NoQuedaNada();
+    }
+
+    [Fact]
+    public async Task Ahora_no_avisa_y_no_ejecuta()
+    {
+        _antes = null;
+        _red.AlPedir = _ => _ui.Pulsar();
+        await Asegurar();
+        Assert.Empty(_ejecutados);
+        Assert.Equal(ComponenteVisualC.SinInstalar, Aviso());
+        NoQuedaNada();
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.ServiceUnavailable, 3)]
+    [InlineData(HttpStatusCode.NotFound, 1)]
+    public async Task Fallo_de_red_avisa_y_sigue(HttpStatusCode estado, int peticiones)
+    {
+        _antes = null;
+        _red.Estados["vc_redist.x64.exe"] = estado;
+        await Asegurar();
+        Assert.Equal(peticiones, _red.Urls.Count);
+        Assert.Empty(_ejecutados);
+        Assert.Equal("No se pudo instalar Visual C++ (no se pudo descargar). La radio puede no funcionar.", Aviso());
+        NoQuedaNada();
+    }
+
+    [Theory]
+    [InlineData(3010)]
+    [InlineData(1641)]
+    public async Task Pide_reinicio(int codigo)
+    {
+        _antes = new(14, 29);
+        _despues = new(14, 29); // el archivo en uso no cambia hasta reiniciar
+        _codigo = codigo;
+        await Asegurar();
+        Assert.Equal(ComponenteVisualC.Reinicia, Aviso());
+        NoQuedaNada();
+    }
+
+    [Fact]
+    public async Task Ya_hay_uno_mas_nuevo_1638_y_esta_bien_no_dice_nada()
+    {
+        _antes = null;
+        _codigo = 1638;
+        await Asegurar();
+        Assert.Empty(_ui.Avisos);
+    }
+
+    [Theory]
+    [InlineData(1638)]
+    [InlineData(0)]
+    [InlineData(1603)]
+    public async Task Si_sigue_faltando_o_da_error_avisa(int codigo)
+    {
+        _antes = null;
+        _despues = null;
+        _codigo = codigo;
+        await Asegurar();
+        Assert.Equal($"No se pudo instalar Visual C++ (error {codigo}). La radio puede no funcionar.", Aviso());
+    }
+
+    [Fact]
+    public async Task Instalador_que_no_termina_no_deja_sin_launcher()
+    {
+        _antes = null;
+        _alEjecutar = () => throw new OperationCanceledException(); // lo que hace la espera al agotarse el tope
+        await Asegurar();
+        Assert.Contains("tardando", Aviso());
+    }
+
+    [Fact]
+    public async Task Error_inesperado_avisa_y_sigue()
+    {
+        _antes = null;
+        _alEjecutar = () => throw new InvalidOperationException("no se pudo abrir el instalador");
+        await Asegurar();
+        Assert.Equal("No se pudo instalar Visual C++ (no se pudo abrir el instalador). La radio puede no funcionar.", Aviso());
+        NoQuedaNada();
+    }
+
+    [Fact]
+    public async Task Cerrar_la_ventana_cierra_el_launcher()
+    {
+        _antes = null;
+        using var cts = new CancellationTokenSource();
+        _red.AlPedir = _ => cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Asegurar(cts.Token));
+        Assert.Empty(_ejecutados);
+        Assert.Empty(_ui.Avisos);
+    }
+
+    [Fact]
+    public void Cada_dll_se_mira_por_separado()
+    {
+        Assert.Equal(new[] { "vcruntime140_1.dll" },
+            VisualC.Faltan(dll => dll == "vcruntime140_1.dll" ? null : new Version(14, 41, 34120)));
+        Assert.Equal(new[] { "msvcp140.dll" },
+            VisualC.Faltan(dll => dll == "msvcp140.dll" ? new Version(14, 40, 33810) : new Version(14, 41)));
+    }
+
+    [Theory]
+    [InlineData("CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US", true)]
+    [InlineData("CN=.NET, O=Microsoft Corporation, L=Redmond, S=Washington, C=US", true)]
+    [InlineData("CN=Microsoft Corporation, O=Otro, C=US", false)]
+    [InlineData("CN=Microsoft Corporation, C=US", false)]
+    [InlineData("CN=Microsoft Corporation, O=Microsoft Corporation Ltd", false)]
+    [InlineData("CN=\"X, O=Microsoft Corporation\", O=Otro", false)]
+    public void Solo_vale_el_firmante_Microsoft(string sujeto, bool vale) =>
+        Assert.Equal(vale, VisualC.EsSujetoDeMicrosoft(new X500DistinguishedName(sujeto)));
+
+    // === Lo real, solo leyendo ===
+
+    private static string Dotnet => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "dotnet", "dotnet.exe");
+
+    [Fact]
+    public void Firma_real_de_Microsoft()
+    {
+        Assert.True(EquipoVisualCReal.EsDeMicrosoft(Dotnet));
+    }
+
+    [Fact]
+    public void Firma_real_archivo_sin_firma_o_alterado_no_vale()
+    {
+        Directory.CreateDirectory(_temp);
+        var sinFirma = Path.Combine(_temp, "sin-firma.exe");
+        File.WriteAllBytes(sinFirma, _instalador);
+        Assert.False(EquipoVisualCReal.EsDeMicrosoft(sinFirma));
+
+        var alterado = Path.Combine(_temp, "alterado.exe");
+        var bytes = File.ReadAllBytes(Dotnet);
+        bytes[bytes.Length / 2] ^= 0xFF; // el certificado sigue dentro, pero el contenido ya no es el firmado
+        File.WriteAllBytes(alterado, bytes);
+        Assert.False(EquipoVisualCReal.EsDeMicrosoft(alterado));
+    }
+
+    [Fact]
+    public void Version_real_de_una_dll_de_Windows()
+    {
+        Assert.NotNull(EquipoVisualCReal.VersionDll("kernel32.dll"));
+        Assert.Null(EquipoVisualCReal.VersionDll("no-existe-yokai.dll"));
+    }
+}

@@ -1,0 +1,151 @@
+using System.IO;
+using System.Net.Http;
+using YokaiRadio.Logica;
+
+namespace YokaiRadio.Servicios;
+
+/// <summary>Lo que <see cref="ComponenteVisualC"/> necesita del PC; las pruebas lo sustituyen entero.</summary>
+/// <param name="VersionDll">Versión de una DLL de System32, o null si no está.</param>
+/// <param name="EsDeMicrosoft">El archivo tiene una firma válida de Microsoft.</param>
+/// <param name="Ejecutar">Ejecuta el instalador como administrador y devuelve su código; null = permiso de Windows rechazado.</param>
+public sealed record EquipoVisualC(
+    Func<string, Version?> VersionDll,
+    Func<string, bool> EsDeMicrosoft,
+    Func<string, CancellationToken, Task<int?>> Ejecutar);
+
+/// <summary>
+/// Antes de abrir la radio: si falta el runtime de Visual C++ x64, se baja de Microsoft y se instala. Nunca deja sin radio: si se
+/// rechaza o falla, se avisa y se sigue (se vuelve a intentar en el siguiente arranque).
+/// </summary>
+public sealed class ComponenteVisualC
+{
+    private const string PuedeFallar = "La radio puede no funcionar.";
+    internal const string SinInstalar = "Visual C++ sin instalar. " + PuedeFallar;
+    internal const string Reinicia = "Reinicia el PC para terminar de instalar Visual C++.";
+    private static readonly TimeSpan TopeInstalador = TimeSpan.FromMinutes(10);
+
+    private readonly IInterfaz _ui;
+    private readonly HttpClient _http;
+    private readonly Func<TimeSpan, CancellationToken, Task> _esperar;
+    private readonly EquipoVisualC _equipo;
+
+    public ComponenteVisualC(IInterfaz ui, HttpClient http, Func<TimeSpan, CancellationToken, Task> esperar, EquipoVisualC equipo)
+    {
+        _ui = ui;
+        _http = http;
+        _esperar = esperar;
+        _equipo = equipo;
+    }
+
+    public async Task AsegurarAsync(string carpetaTemp, CancellationToken ct)
+    {
+        string? aviso;
+        try
+        {
+            var faltan = VisualC.Faltan(_equipo.VersionDll);
+            if (faltan.Count == 0)
+            {
+                Registro.Info("Visual C++: instalado");
+                return;
+            }
+            Registro.Info($"Visual C++: falta o es anterior a {VisualC.Minima}: {string.Join(", ", faltan)}");
+            _ui.MarcarPaso(Paso.Radio, EstadoPaso.Activo);
+            aviso = await InstalarAsync(carpetaTemp, ct);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            Registro.Error($"Visual C++: {ex}");
+            aviso = Fallo(ex.Message.TrimEnd('.'));
+        }
+        ct.ThrowIfCancellationRequested();
+        _ui.Progreso(0, null);
+        if (aviso is null) return;
+        await _ui.ElegirAsync(aviso, true, "Continuar");
+    }
+
+    private static string Fallo(string motivo) => $"No se pudo instalar Visual C++ ({motivo}). {PuedeFallar}";
+
+    /// <summary>Null = instalado, nada que contar.</summary>
+    private async Task<string?> InstalarAsync(string carpetaTemp, CancellationToken ct)
+    {
+        Directory.CreateDirectory(carpetaTemp);
+        var ruta = Path.Combine(carpetaTemp, VisualC.Instalador);
+        try
+        {
+            // Mientras se baja se puede saltar, como al actualizar SC-Radio.
+            using (var salto = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                _ui.OfrecerBoton("Ahora no", salto.Cancel);
+                try
+                {
+                    if (!await DescargarAsync(ruta, salto.Token)) return Fallo("no se pudo descargar");
+                }
+                catch (Exception) when (salto.IsCancellationRequested && !ct.IsCancellationRequested)
+                {
+                    Registro.Info("Visual C++: saltado por el usuario");
+                    return SinInstalar;
+                }
+                finally
+                {
+                    _ui.QuitarBoton();
+                }
+            }
+
+            // Abierto sin permitir escritura hasta que termine: lo que se ejecuta como administrador es lo comprobado.
+            using var candado = new FileStream(ruta, FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (!_equipo.EsDeMicrosoft(ruta))
+            {
+                Registro.Error("Visual C++: la descarga no tiene la firma de Microsoft; no se ejecuta");
+                return Fallo("la descarga no es válida");
+            }
+
+            _ui.Progreso(null, null);
+            _ui.Estado("Instalando Visual C++. Acepta el permiso de Windows.");
+            int? codigo;
+            using (var tope = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                tope.CancelAfter(TopeInstalador);
+                try
+                {
+                    codigo = await _equipo.Ejecutar(ruta, tope.Token);
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    Registro.Error("Visual C++: el instalador no termina; se sigue sin esperar");
+                    return Fallo("está tardando demasiado");
+                }
+            }
+
+            Registro.Info($"Visual C++: instalador, {(codigo is null ? "permiso rechazado" : $"código {codigo}")}");
+            if (codigo is null || VisualC.Cancelado(codigo.Value)) return SinInstalar;
+            if (VisualC.PideReinicio(codigo.Value)) return Reinicia;
+            if (!VisualC.Termino(codigo.Value)) return Fallo($"error {codigo}");
+            var faltan = VisualC.Faltan(_equipo.VersionDll);
+            if (faltan.Count == 0) return null;
+            Registro.Error($"Visual C++: tras instalar sigue faltando {string.Join(", ", faltan)}");
+            return Fallo($"error {codigo}");
+        }
+        finally
+        {
+            try { File.Delete(ruta); }
+            catch (Exception ex) { Registro.Aviso($"No se pudo borrar {ruta}: {ex.Message}"); }
+        }
+    }
+
+    private async Task<bool> DescargarAsync(string ruta, CancellationToken ct)
+    {
+        _ui.Estado("Descargando Visual C++...");
+        for (var intento = 1; ; intento++)
+        {
+            _ui.Progreso(0, "Conectando...");
+            var progreso = new Progress<(long Hecho, long? Total, double Velocidad)>(p =>
+                _ui.Progreso(p.Total is > 0 ? (double)p.Hecho / p.Total.Value : null, Formato.Progreso(p.Hecho, p.Total, p.Velocidad)));
+            var descarga = await Red.DescargarAsync(_http, VisualC.Url, ruta, progreso, ct);
+            ct.ThrowIfCancellationRequested();
+            if (descarga.Exito) return true;
+            if (descarga.NoExiste || intento == Flujo.Intentos) return false;
+            Registro.Aviso($"Visual C++, intento {intento} de {Flujo.Intentos} fallido: se reintenta");
+            await _esperar(Flujo.Espera, ct);
+        }
+    }
+}
