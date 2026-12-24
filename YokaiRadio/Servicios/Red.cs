@@ -93,6 +93,15 @@ public static class Red
             if (desde > 0 && !EsElTramo(respuestaInicial, desde))
             {
                 var estado = respuestaInicial.StatusCode;
+                // Ya estaba entero (se bajó y falló el renombrado, p. ej. por un antivirus): se renombra sin pedir nada más.
+                // Quien llama comprueba el contenido.
+                if (NoQuedaNada(respuestaInicial, desde))
+                {
+                    respuestaInicial.Dispose();
+                    File.Move(parcial, destino, overwrite: true);
+                    Registro.Info($"Ya estaba bajado entero ({desde} bytes)");
+                    return new ResultadoDescarga(true, destino, null, Continuada: true);
+                }
                 // Rechaza el Range en sí (no es un fallo de red): guardar el trozo dejaría la descarga atascada para siempre.
                 if (estado is HttpStatusCode.PartialContent or HttpStatusCode.RequestedRangeNotSatisfiable or HttpStatusCode.NotImplemented
                     or HttpStatusCode.BadRequest or HttpStatusCode.PreconditionFailed)
@@ -190,6 +199,12 @@ public static class Red
         limite.CancelAfter(TimeSpan.FromSeconds(30));
         return await http.SendAsync(peticion, HttpCompletionOption.ResponseHeadersRead, limite.Token).ConfigureAwait(false);
     }
+
+    /// <summary>True si es un 416 que dice que el archivo mide justo lo que ya se tiene (<c>Content-Range: bytes */N</c>).</summary>
+    private static bool NoQuedaNada(HttpResponseMessage respuesta, long desde) =>
+        respuesta.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable
+        && respuesta.Content.Headers.ContentRange is { Unit: "bytes", HasRange: false, Length: { } total }
+        && total == desde;
 
     /// <summary>True si es un 206 exactamente con lo que falta: desde <paramref name="desde"/> hasta el final.</summary>
     private static bool EsElTramo(HttpResponseMessage respuesta, long desde) =>

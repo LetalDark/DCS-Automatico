@@ -21,8 +21,12 @@ public sealed class Instalacion
     public string Cliente => Path.Combine(Raiz, "Client");
     public string ExeCliente => Path.Combine(Cliente, "SR-ClientRadio.exe");
     public string CarpetaTemp => Path.Combine(Raiz, "temp");
-    /// <summary>Donde se extrae y comprueba un paquete ligero antes de tocar la instalación (mismo disco: copiar es renombrar).</summary>
-    public string CarpetaPaquete => Path.Combine(CarpetaTemp, "SC-Radio-paquete");
+    private const string PrefijoPaquete = "SC-Radio-paquete-";
+    /// <summary>
+    /// Donde se extrae y comprueba un paquete ligero antes de tocar la instalación (mismo disco: copiar es renombrar). Una por
+    /// proceso: dos launchers a la vez no se pisan.
+    /// </summary>
+    public string CarpetaPaquete => Path.Combine(CarpetaTemp, PrefijoPaquete + Environment.ProcessId);
 
     private static string Ruta(string carpeta, ArchivoPaquete a) => Path.Combine(carpeta, a.Ruta.Replace('/', Path.DirectorySeparatorChar));
 
@@ -99,15 +103,46 @@ public sealed class Instalacion
         Registro.Info($"Copiados {archivos.Count} archivos");
     }
 
-    public void BorrarPaquete()
+    public void BorrarPaquete() => BorrarCarpeta(CarpetaPaquete);
+
+    /// <summary>Borra las carpetas de paquete que dejaron launchers que ya no están en marcha. Nunca lanza.</summary>
+    public void BorrarPaquetesHuerfanos()
     {
         try
         {
-            if (Directory.Exists(CarpetaPaquete)) Directory.Delete(CarpetaPaquete, recursive: true);
+            if (!Directory.Exists(CarpetaTemp)) return;
+            foreach (var carpeta in Directory.GetDirectories(CarpetaTemp, PrefijoPaquete + "*"))
+                if (int.TryParse(Path.GetFileName(carpeta).AsSpan(PrefijoPaquete.Length), out var pid) && !ExisteProceso(pid))
+                    BorrarCarpeta(carpeta);
         }
         catch (Exception ex)
         {
-            Registro.Aviso($"No se pudo borrar {CarpetaPaquete}: {ex.Message}");
+            Registro.Aviso($"No se pudieron limpiar las carpetas de paquetes anteriores: {ex.Message}");
+        }
+    }
+
+    private static bool ExisteProceso(int pid)
+    {
+        try
+        {
+            using var p = Process.GetProcessById(pid);
+            return true;
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+    }
+
+    private static void BorrarCarpeta(string carpeta)
+    {
+        try
+        {
+            if (Directory.Exists(carpeta)) Directory.Delete(carpeta, recursive: true);
+        }
+        catch (Exception ex)
+        {
+            Registro.Aviso($"No se pudo borrar {carpeta}: {ex.Message}");
         }
     }
 
@@ -230,7 +265,7 @@ public sealed class Instalacion
     {
         Directory.CreateDirectory(Raiz);
         Registro.Info($"Extrayendo {zip} en {Raiz}");
-        ZipFile.ExtractToDirectory(zip, Raiz, overwriteFiles: true);
+        ExtraerConElExeAlFinal(zip);
         foreach (var carpeta in CarpetasServer)
         {
             var completa = Path.Combine(Raiz, carpeta);
@@ -241,6 +276,33 @@ public sealed class Instalacion
             }
         }
         Registro.Info("Extracción completada");
+    }
+
+    /// <summary>
+    /// Como <c>ZipFile.ExtractToDirectory</c> sobrescribiendo, pero con SR-ClientRadio.exe el último: si se corta a medias, la
+    /// versión instalada sigue siendo la vieja y se vuelve a ofrecer la actualización. Una ruta que salga de la raíz no se admite.
+    /// </summary>
+    private void ExtraerConElExeAlFinal(string zip)
+    {
+        var raiz = Path.GetFullPath(Raiz);
+        if (!Path.EndsInDirectorySeparator(raiz)) raiz += Path.DirectorySeparatorChar;
+        var exe = Path.GetFullPath(ExeCliente);
+
+        using var abierto = ZipFile.OpenRead(zip);
+        var entradas = abierto.Entries.Select(e => (Entrada: e, Destino: Path.GetFullPath(Path.Combine(raiz, e.FullName)))).ToList();
+        if (entradas.Any(e => !e.Destino.StartsWith(raiz, StringComparison.OrdinalIgnoreCase)))
+            throw new IOException("el ZIP trae una ruta fuera de la carpeta de instalación");
+
+        foreach (var (entrada, destino) in entradas.OrderBy(e => string.Equals(e.Destino, exe, StringComparison.OrdinalIgnoreCase)))
+        {
+            if (Path.EndsInDirectorySeparator(destino)) // entrada de carpeta
+            {
+                Directory.CreateDirectory(destino);
+                continue;
+            }
+            Directory.CreateDirectory(Path.GetDirectoryName(destino)!);
+            entrada.ExtractToFile(destino, overwrite: true);
+        }
     }
 
     /// <summary>Equivale a Fix-SRSInstallation (Unblock-File en todo): quita la marca "descargado de internet" (Zone.Identifier).</summary>

@@ -296,6 +296,7 @@ public sealed class Flujo
         }
 
         Directory.CreateDirectory(_instalacion.CarpetaTemp);
+        _instalacion.BorrarPaquetesHuerfanos();
         // Que no se quede la pregunta de actualizar en pantalla mientras se mira qué hay que bajar.
         _ui.Estado("Comprobando SC-Radio...");
         _ui.Progreso(null, null);
@@ -311,7 +312,18 @@ public sealed class Flujo
 
         try
         {
-            foreach (var paquete in Paquetes.Orden(lista, distintos, _opciones.Reinstalar))
+            var orden = Paquetes.Orden(lista, distintos, _opciones.Reinstalar);
+            // Un intento anterior pudo dejar en temp el ZIP de Client (p. ej. falló solo la copia del exe): antes de bajar el del
+            // exe se prueba con ese. Si no vale, el orden normal.
+            if (orden[0] == Paquete.Exe && File.Exists(Path.Combine(_instalacion.CarpetaTemp, Paquetes.Nombre(Paquete.Cliente, version))))
+            {
+                Registro.Info($"{Paquetes.Nombre(Paquete.Cliente, version)} ya está en temp: se prueba antes de bajar nada");
+                var (listo, error) = await PrepararAsync(version, Paquete.Cliente, lista!, ct, soloGuardado: true);
+                if (error is not null) return error;
+                if (listo) return await CerrarEInstalarAsync(version, () => _instalacion.Copiar(lista!), ct);
+            }
+
+            foreach (var paquete in orden)
             {
                 ct.ThrowIfCancellationRequested();
                 Registro.Info($"Paquete: {Paquetes.Nombre(paquete, version)}");
@@ -362,9 +374,11 @@ public sealed class Flujo
     /// <summary>
     /// Baja un ZIP ligero y deja sus archivos extraídos y comprobados, sin tocar la instalación. Listo = preparado. Listo false sin
     /// error = el paquete está mal (se puede probar el siguiente). Error = red o este PC: no se sigue con otro. Un ZIP que ya estaba
-    /// en temp o que se continuó desde un trozo y no pasa la comprobación se baja una vez más entero antes de dar el paquete por malo.
+    /// en temp o que se continuó desde un trozo y no pasa la comprobación se baja una vez más entero antes de dar el paquete por malo,
+    /// salvo con <paramref name="soloGuardado"/> (se prueba el que ya hay y, si no vale, se borra sin bajar nada).
     /// </summary>
-    private async Task<(bool Listo, string? Error)> PrepararAsync(string version, Paquete paquete, IReadOnlyList<ArchivoPaquete> archivos, CancellationToken ct)
+    private async Task<(bool Listo, string? Error)> PrepararAsync(string version, Paquete paquete, IReadOnlyList<ArchivoPaquete> archivos,
+        CancellationToken ct, bool soloGuardado = false)
     {
         var nombre = Paquetes.Nombre(paquete, version);
         var zip = Path.Combine(_instalacion.CarpetaTemp, nombre);
@@ -391,7 +405,7 @@ public sealed class Flujo
             {
                 Registro.Error($"{nombre}: {ex.Message}");
                 try { File.Delete(zip); } catch { /* se ignora: no se da por bueno sin comprobarlo */ }
-                if (repetido || !deAntes || File.Exists(zip)) return (false, null);
+                if (soloGuardado || repetido || !deAntes || File.Exists(zip)) return (false, null);
                 repetido = true;
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
