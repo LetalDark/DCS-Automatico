@@ -25,6 +25,12 @@ public interface IInterfaz
     void Progreso(double? fraccion, string? detalle);
     /// <summary>Muestra el texto y los botones y espera el elegido (indice). esError pinta el texto como error.</summary>
     Task<int> ElegirAsync(string texto, bool esError, params string[] botones);
+    /// <summary>
+    /// Un botón suelto mientras algo corre: no espera respuesta. Al pulsarlo se quita y llama a <paramref name="alPulsar"/>.
+    /// </summary>
+    void OfrecerBoton(string texto, Action alPulsar);
+    /// <summary>Quita el botón de <see cref="OfrecerBoton"/>. Idempotente.</summary>
+    void QuitarBoton();
     /// <summary>Lo que devuelve <see cref="ElegirOAjustesAsync"/> si se pulsa "Ajustes" en lugar de un botón.</summary>
     const int EleccionAjustes = -1;
     /// <summary>

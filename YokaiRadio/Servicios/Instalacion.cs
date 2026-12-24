@@ -215,6 +215,14 @@ public sealed class Instalacion
         }
     }
 
+    /// <summary>Si hay algún proceso con ese nombre (sin .exe). Solo mira.</summary>
+    public static bool HayProceso(string nombre)
+    {
+        var procesos = Process.GetProcessesByName(nombre);
+        foreach (var p in procesos) p.Dispose();
+        return procesos.Length > 0;
+    }
+
     /// <summary>Equivale a Stop-SRSProcesses: cierra SR-ClientRadio y SRS-Server; false si alguno sigue vivo.</summary>
     public static Task<bool> CerrarProcesosAsync(CancellationToken ct) => CerrarProcesosAsync(ct, ProcesosSrs);
 

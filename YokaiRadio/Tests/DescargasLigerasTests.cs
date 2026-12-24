@@ -83,7 +83,7 @@ internal sealed class GitHubFalso : HttpMessageHandler
         Task.FromResult(new HttpResponseMessage(estado) { Content = contenido ?? new ByteArrayContent(Array.Empty<byte>()) });
 }
 
-public class DescargasLigerasTests : IDisposable
+public partial class DescargasLigerasTests : IDisposable
 {
     private const string Version = "2.5.0.0-sc.99";
     private const string Exe = "Client/SR-ClientRadio.exe";
@@ -181,7 +181,7 @@ public class DescargasLigerasTests : IDisposable
                 _alEsperar?.Invoke();
                 token.ThrowIfCancellationRequested();
                 return Task.CompletedTask;
-            });
+            }, _ => false);
         return flujo.InstalarAsync(new UltimaVersion(true, Version, null), ct);
     }
 

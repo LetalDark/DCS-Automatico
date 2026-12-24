@@ -117,6 +117,18 @@ public partial class MainWindow : Window, IInterfaz
         BotonCerrar.IsEnabled = !bloquear;
     }
 
+    public void OfrecerBoton(string texto, Action alPulsar) => PonerBotones(new[] { texto }, _ =>
+    {
+        Registro.Info($"Elegido: {texto}");
+        alPulsar();
+    }, destacarPrimero: false);
+
+    public void QuitarBoton()
+    {
+        Botones.Visibility = Visibility.Collapsed;
+        Botones.Children.Clear();
+    }
+
     public Task<int> ElegirAsync(string texto, bool esError, params string[] botones) => Elegir(texto, esError, botones, false);
 
     public Task<int> ElegirOAjustesAsync(string texto, bool esError, params string[] botones) => Elegir(texto, esError, botones, true);
@@ -310,8 +322,7 @@ public partial class MainWindow : Window, IInterfaz
         var tcs = _eleccionConAjustes;
         if (tcs is null) return;
         _eleccionConAjustes = null;
-        Botones.Visibility = Visibility.Collapsed;
-        Botones.Children.Clear();
+        QuitarBoton();
         EnlaceDetalles.Visibility = Visibility.Collapsed;
         tcs.TrySetResult(IInterfaz.EleccionAjustes);
     }
@@ -328,23 +339,23 @@ public partial class MainWindow : Window, IInterfaz
         Activate();
     }
 
-    private void PonerBotones(string[] botones, Action<int> alElegir)
+    private void PonerBotones(string[] botones, Action<int> alElegir, bool destacarPrimero = true)
     {
         Botones.Children.Clear();
         for (var i = 0; i < botones.Length; i++)
         {
             var indice = i;
+            var destacado = destacarPrimero && i == 0;
             var boton = new Button
             {
                 Content = botones[i],
                 Style = (Style)FindResource("Boton"),
-                Background = (Brush)FindResource(i == 0 ? "Acento" : "Secundario"),
-                Tag = (Brush)FindResource(i == 0 ? "AcentoHover" : "SecundarioHover"),
+                Background = (Brush)FindResource(destacado ? "Acento" : "Secundario"),
+                Tag = (Brush)FindResource(destacado ? "AcentoHover" : "SecundarioHover"),
             };
             boton.Click += (_, _) =>
             {
-                Botones.Visibility = Visibility.Collapsed;
-                Botones.Children.Clear();
+                QuitarBoton();
                 alElegir(indice);
             };
             Botones.Children.Add(boton);
